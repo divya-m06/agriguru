@@ -1,8 +1,9 @@
 from pathlib import Path
-from typing import List, Optional, Union
+import json
+from typing import Annotated, List, Optional, Union
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # Repository root: backend/app/config.py -> backend/app -> backend -> <root>
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -34,7 +35,8 @@ class Settings(BaseSettings):
     DISEASE_MODEL_DIR: Optional[Path] = None
 
     DATABASE_URL: str = "sqlite:///backend/data/app.db"
-    CORS_ORIGINS: List[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    # NoDecode: accept "a,b" from .env as well as a JSON list.
+    CORS_ORIGINS: Annotated[List[str], NoDecode] = ["http://localhost:5173", "http://127.0.0.1:5173"]
     MAX_UPLOAD_MB: int = 8
 
     model_config = SettingsConfigDict(
@@ -46,7 +48,9 @@ class Settings(BaseSettings):
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def assemble_cors_origins(cls, v: Union[str, List[str]]) -> List[str]:
-        if isinstance(v, str) and not v.strip().startswith("["):
+        if isinstance(v, str):
+            if v.strip().startswith("["):
+                return json.loads(v)
             return [i.strip() for i in v.split(",") if i.strip()]
         return v
 

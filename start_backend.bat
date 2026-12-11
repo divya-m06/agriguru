@@ -9,10 +9,18 @@ echo  Smart Farming Assistant - FastAPI Backend Server
 echo  Serving models on: http://127.0.0.1:8000
 echo =====================================================================
 
-REM Free port 8000 if an old ghost process is holding it
-for /f "tokens=5" %%a in ('netstat -aon ^| findstr :8000 ^| findstr LISTENING 2^>nul') do (
-    echo Freeing port 8000 from stale process %%a...
-    taskkill /F /PID %%a >nul 2>&1
+if not exist "..\.venv\Scripts\python.exe" (
+    echo The virtual environment is missing. See README.md, "Setup", to create .venv.
+    pause
+    exit /b 1
+)
+
+REM Do not kill other programs: just explain when port 8000 is taken.
+netstat -aon | findstr ":8000 " | findstr LISTENING >nul 2>&1
+if %ERRORLEVEL% EQU 0 (
+    echo Port 8000 is already in use. Close the other backend window ^(or the program using port 8000^) and try again.
+    pause
+    exit /b 1
 )
 
 echo Loading and warming ML models into memory...
