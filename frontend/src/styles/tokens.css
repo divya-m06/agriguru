@@ -1,0 +1,57 @@
+:root {
+  /* Dark Theme (Default) */
+  --color-bg: #0B1410;
+  --color-surface: #101C16;
+  --color-surface-2: #15241D;
+  --color-border: #1F3329;
+  --color-border-strong: #2B4739;
+  --color-text: #E6F0EA;
+  --color-muted: #8FA79A;
+  --color-accent: #7BDCA3;
+  --color-accent-strong: #34C77B;
+  --color-accent-deep: #14532D;
+  --color-on-accent: #052E1A;
+  --color-warning: #E3B341;
+  --color-warning-bg: rgba(227, 179, 65, 0.12);
+  --color-error: #F27A6B;
+  --color-error-bg: rgba(242, 122, 107, 0.12);
+  --color-success: #7BDCA3;
+
+  /* Tool Colors */
+  --tool-crop: #7BDCA3;
+  --tool-disease: #E8A87C;
+  --tool-yield: #6CC4E0;
+  --tool-fertilizer: #C9B458;
+
+  /* Shadows */
+  --shadow-overlay: 0 16px 36px -8px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--color-border);
+}
+
+html.light {
+  /* Light Theme */
+  --color-bg: #F6FAF7;
+  --color-surface: #FFFFFF;
+  --color-surface-2: #EEF5F0;
+  --color-border: #DCE8E0;
+  --color-border-strong: #C2D6CA;
+  --color-text: #0E1F17;
+  --color-muted: #5B7266;
+  --color-accent: #15803D;
+  --color-accent-strong: #166534;
+  --color-accent-deep: #DCFCE7;
+  --color-on-accent: #FFFFFF;
+  --color-warning: #B45309;
+  --color-warning-bg: rgba(180, 83, 9, 0.08);
+  --color-error: #DC2626;
+  --color-error-bg: rgba(220, 38, 38, 0.08);
+  --color-success: #15803D;
+
+  /* Tool Colors */
+  --tool-crop: #16A34A;
+  --tool-disease: #D97706;
+  --tool-yield: #0284C7;
+  --tool-fertilizer: #CA8A04;
+
+  /* Shadows */
+  --shadow-overlay: 0 12px 32px -4px rgba(14, 31, 23, 0.12), 0 0 0 1px var(--color-border);
+}
