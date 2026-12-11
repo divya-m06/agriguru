@@ -14,8 +14,8 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -24,8 +24,10 @@ wheels/
 .installed.cfg
 *.egg
 
-# Virtual environments
+# Virtual environments / local config
 .env
+.env.*
+!.env.example
 .venv
 env/
 venv/
@@ -53,3 +55,15 @@ catboost_info/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Node / frontend
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# Local runtime data (SQLite history DB, uploads)
+backend/data/
+*.db
+*.sqlite
+*.sqlite3
