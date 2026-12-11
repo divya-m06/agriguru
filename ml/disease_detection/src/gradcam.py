@@ -12,6 +12,15 @@ except ImportError:
     HAS_TF = False
 
 
+def _is_4d(layer: Any) -> bool:
+    """True if the layer outputs a 4D feature map. Keras 3 layers have no `output_shape`."""
+    try:
+        shape = layer.output.shape
+    except Exception:
+        shape = getattr(layer, "output_shape", None)
+    return shape is not None and len(shape) == 4
+
+
 def find_target_conv_layer(model: Any) -> Tuple[Any, str]:
     """Inspect model and find the deepest suitable 4D convolutional activation layer,
     supporting both flat models and nested backbone submodels.
@@ -25,14 +34,13 @@ def find_target_conv_layer(model: Any) -> Tuple[Any, str]:
             # Nested submodel
             submodel = layer
             for sublayer in reversed(submodel.layers):
-                out_shape = getattr(sublayer, "output_shape", None)
-                if out_shape and len(out_shape) == 4 and "conv" in sublayer.name.lower() or "top_activation" in sublayer.name or "out_relu" in sublayer.name:
+                name = sublayer.name.lower()
+                if _is_4d(sublayer) and ("conv" in name or "top_activation" in name or "out_relu" in name):
                     return submodel, sublayer.name
 
     # 2. Check flat model layers
     for layer in reversed(model.layers):
-        out_shape = getattr(layer, "output_shape", None)
-        if out_shape and len(out_shape) == 4:
+        if _is_4d(layer):
             return model, layer.name
 
     raise ValueError(f"Could not automatically locate a 4D convolutional feature map layer in model: {model.name}")

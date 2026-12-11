@@ -153,7 +153,7 @@ class PlantDiseasePredictor:
                 heatmap = generate_gradcam_heatmap(self.model, img_arr, target_class_idx=int(top_indices[0]))
                 overlay = overlay_gradcam_on_image(img_arr, heatmap)
                 buf = io.BytesIO()
-                Image.fromarray(overlay).save(buf, format="JPEG")
+                Image.fromarray(overlay).save(buf, format="PNG")  # lossless; API documents PNG
                 result["gradcam_base64"] = base64.b64encode(buf.getvalue()).decode("utf-8")
             except Exception as e:
                 logger.warning("Could not generate Grad-CAM: %s", e)
