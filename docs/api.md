@@ -1,86 +1,106 @@
-# Smart Farming Assistant API Specification
+# Smart Farming Assistant — API contract
 
-Base URL: `http://localhost:8000/api/v1`
+Base URL: `http://127.0.0.1:8000/api/v1`. The Vite dev server proxies `/api` there, so the frontend calls `/api/v1/...`.
+Interactive docs: `http://127.0.0.1:8000/docs`.
 
-All responses follow standard HTTP status codes and strict JSON formatting. All error responses share a single, unified JSON error shape.
+Every example below is a **real response captured from the backend** on the development machine
+(artifacts in `artifacts/`, yield model = the quick run in `artifacts/yield_prediction_quick`).
+The disease success example was produced with an **untrained stand-in model** of the same architecture,
+because the trained disease model was not available; its shape is exact, its labels and numbers are not meaningful.
 
----
+## Conventions
 
-## Unified Error Shape
+* Numbers must be finite JSON numbers: strings (`"6.5"`), booleans, `null`, `NaN` and `Infinity` are rejected (422).
+* Unknown or misspelled fields (e.g. `"Humidity "`) are rejected (422).
+* Numeric limits are **not hard-coded**. They come from each artifact's range file with the same margin
+  `ml/*/inference.py` uses (crop and yield ±20 % of the training span, fertilizer ±25 %), clamped to physical
+  limits (percentages 0–100, pH 0–14, amounts ≥ 0) and rounded inwards to 2 decimals.
+  `GET /meta/options` returns them as `allowed_ranges`, and exactly those limits are enforced.
+* Every prediction response echoes `inputs`: the exact values the model received.
+* One history row is written per successful prediction. Images and Grad-CAM overlays are never stored.
 
-Every error returned by the API (4xx and 5xx) strictly adheres to the following structure:
+## Units
+
+| Field | Unit |
+|---|---|
+| crop `N`, `P`, `K`; fertilizer `nitrogen`, `potassium`, `phosphorous` | dataset values (the source datasets give no physical unit) |
+| `temperature`, `temperature_c` | °C |
+| `humidity`, `moisture` | % |
+| crop `rainfall` | mm |
+| yield `rainfall_mm` | mm per year (country long-term average) |
+| yield `pesticides_tonnes` | tonnes (national total) |
+| `yield_t_ha` / `yield_hg_ha` | tonnes / hectograms per hectare; **1 t/ha = 10,000 hg/ha** |
+
+## Error shape
+
+Every 4xx/5xx response, unknown routes included, has this shape and never contains a stack trace:
 
 ```json
-{
-  "error": {
-    "code": "validation_error",
-    "message": "Human-readable explanation of what went wrong.",
-    "details": [
-      "Field specific error description"
-    ]
-  }
-}
+{"error": {"code": "validation_error", "message": "Human-readable message", "details": ["..."]}}
 ```
 
-### Standard Error Codes
-| HTTP Status | Error Code | Description |
-| :--- | :--- | :--- |
-| **400** | `bad_request` / `invalid_dimensions` / `empty_file` | Malformed syntax, invalid parameters or unacceptable dimensions |
-| **404** | `not_found` | Requested resource ID does not exist |
-| **413** | `file_too_large` | File exceeds `MAX_UPLOAD_MB` (default 8MB) |
-| **415** | `unsupported_media_type` | Uploaded file is not valid JPEG, PNG, or WEBP |
-| **422** | `validation_error` | Pydantic schema validation failure or domain bounds breach |
-| **503** | `model_unavailable` | Requested ML model failed to initialize or load |
-| **500** | `internal_server_error` | Unexpected server failure (error logged internally, no traces in response) |
+| Status | `code` | When |
+|---|---|---|
+| 400 | `empty_file`, `invalid_dimensions` | empty upload; image side under 32 px or over 8192 px |
+| 404 | `not_found` | unknown history id or route |
+| 405 | `method_not_allowed` | wrong HTTP method |
+| 413 | `file_too_large` | upload larger than `MAX_UPLOAD_MB` (default 8) |
+| 415 | `unsupported_media_type` | content is not a JPEG, PNG or WEBP image (checked with Pillow, not by file name) |
+| 422 | `validation_error` | schema error, value outside `allowed_ranges`, unknown category |
+| 500 | `internal_server_error`, `inference_error` | unexpected failure (details only in the server log) |
+| 503 | `model_unavailable` | the model's artifact failed to load |
 
 ---
 
-## Endpoints
+## GET /health
 
-### 1. Health Status
-* **Route:** `GET /health`
-* **Summary:** Application & Model Health Status
-* **Response (200 OK):**
+`status` is `ok` when all four models are loaded and `degraded` otherwise. The app keeps serving the loaded models.
+
 ```json
 {
-  "status": "ok",
+  "status": "degraded",
   "app": "ok",
   "models": {
     "crop_recommendation": {
       "loaded": true,
       "version": "1.0.0",
       "run_mode": "full",
-      "error": null
+      "error": null,
+      "load_seconds": 2.15,
+      "details": {}
     },
     "fertilizer_recommendation": {
       "loaded": true,
-      "version": "1.0.0",
+      "version": "unknown",
       "run_mode": "full",
-      "error": null
+      "error": null,
+      "load_seconds": 0.47,
+      "details": {}
     },
     "yield_prediction": {
       "loaded": true,
       "version": "1.0.0",
-      "run_mode": "full",
-      "error": null
+      "run_mode": "quick",
+      "error": null,
+      "load_seconds": 0.38,
+      "details": {
+        "no_country_variant_loaded": true
+      }
     },
     "disease_detection": {
-      "loaded": true,
-      "version": "1.0.0",
-      "run_mode": "full",
-      "error": null
+      "loaded": false,
+      "version": "unknown",
+      "run_mode": "unknown",
+      "error": "FileNotFoundError: disease_model.keras not found in artifacts\\disease_detection",
+      "load_seconds": 0.0,
+      "details": {}
     }
   }
 }
 ```
 
----
+## GET /models
 
-### 2. Model Catalog & Limitations
-* **Route:** `GET /models`
-* **Summary:** Model Metadata Catalog
-* **Description:** Plain-language limitations, test metrics, and metadata read directly from artifact JSON files.
-* **Response (200 OK):**
 ```json
 {
   "models": [
@@ -88,328 +108,729 @@ Every error returned by the API (4xx and 5xx) strictly adheres to the following 
       "key": "crop_recommendation",
       "name": "Crop Recommendation (GaussianNB)",
       "version": "1.0.0",
+      "run_mode": "full",
+      "loaded": true,
       "training_date": "2026-11-09T14:51:50.491029+00:00",
       "headline_metrics": {
         "accuracy": 0.996969696969697,
         "macro_f1": 0.9969663262210537,
-        "top_3_accuracy": 1.0
+        "top_3_accuracy": 1.0,
+        "log_loss": 0.012212455521585055,
+        "brier_score": 0.006983352416172004
       },
       "input_schema": {
-        "feature_order": ["N", "P", "K", "temperature", "humidity", "ph", "rainfall"]
+        "feature_order": [
+          "N",
+          "P",
+          "K",
+          "temperature",
+          "humidity",
+          "ph",
+          "rainfall"
+        ]
       },
-      "limitations": "Model trained with GaussianNB on benchmark agricultural data."
+      "limitations": "No limitations recorded in metadata.json."
     },
-    {
-      "key": "fertilizer_recommendation",
-      "name": "Fertilizer Recommendation (RandomForest)",
-      "version": "1.0.0",
-      "training_date": "2026-11-11T16:55:31.198779+00:00",
-      "headline_metrics": {
-        "nested_macro_f1_mean": 0.955374149659864
-      },
-      "input_schema": {},
-      "limitations": "Extremely small dataset (99 rows). Evaluation conducted via Repeated Stratified Nested CV."
-    },
-    {
-      "key": "yield_prediction",
-      "name": "Crop Yield Prediction (ExtraTrees Variant B)",
-      "version": "1.0.0",
-      "training_date": "2026-11-12T13:40:15.013036+00:00",
-      "headline_metrics": {
-        "r2": 0.9491167644718147,
-        "rmse_hg_ha": 21671.979518956523,
-        "mae_hg_ha": 11036.32366690792,
-        "rmse_t_ha": 2.1671979518956523,
-        "mae_t_ha": 1.103632366690792,
-        "smape_pct": 14.51123306611682
-      },
-      "input_schema": {
-        "feature_order": ["Area", "Item", "Year", "average_rain_fall_mm_per_year", "pesticides_tonnes", "avg_temp"]
-      },
-      "limitations": "Strict Temporal Split: Train <=2008, Val 2009-2010, Test 2011-2013"
-    },
-    {
-      "key": "disease_detection",
-      "name": "Plant Disease Detection (EfficientNetB0)",
-      "version": "1.0.0",
-      "training_date": "2026-11-12T17:18:18.492955+00:00",
-      "headline_metrics": {
-        "accuracy": 0.9744128553770086,
-        "macro_f1": 0.9715312221489704,
-        "weighted_f1": 0.9747346164505915,
-        "top_3_accuracy": 0.9970333745364648
-      },
-      "input_schema": {
-        "input_dimensions": [224, 224, 3]
-      },
-      "limitations": "EfficientNetB0 selected: Superior parameter-to-accuracy ratio and highest validation generalization score."
-    }
+    "... one entry per model (4 total)"
   ]
 }
 ```
 
----
+## GET /meta/options
 
-### 3. Form Validation Options & Categories
-* **Route:** `GET /meta/options`
-* **Summary:** Frontend Form Validation Options & Categories
-* **Response (200 OK):**
+Form options and limits, all read from the artifacts (`areas` truncated here; there are 96 countries).
+
 ```json
 {
   "crop_recommendation": {
-    "input_ranges": {
-      "N": { "min": 0.0, "max": 140.0 },
-      "P": { "min": 5.0, "max": 145.0 },
-      "K": { "min": 5.0, "max": 205.0 },
-      "temperature": { "min": 8.82, "max": 43.68 },
-      "humidity": { "min": 14.26, "max": 99.98 },
-      "ph": { "min": 3.5, "max": 9.93 },
-      "rainfall": { "min": 20.21, "max": 298.56 }
+    "allowed_ranges": {
+      "N": {
+        "min": 0.0,
+        "max": 168.0,
+        "training_min": 0.0,
+        "training_max": 140.0,
+        "unit": "",
+        "label": "Nitrogen (N)",
+        "integer": false
+      },
+      "P": {
+        "min": 0.0,
+        "max": 173.0,
+        "training_min": 5.0,
+        "training_max": 145.0,
+        "unit": "",
+        "label": "Phosphorus (P)",
+        "integer": false
+      },
+      "K": {
+        "min": 0.0,
+        "max": 245.0,
+        "training_min": 5.0,
+        "training_max": 205.0,
+        "unit": "",
+        "label": "Potassium (K)",
+        "integer": false
+      },
+      "temperature": {
+        "min": 1.86,
+        "max": 50.64,
+        "training_min": 8.825674745,
+        "training_max": 43.67549305,
+        "unit": "°C",
+        "label": "Temperature",
+        "integer": false
+      },
+      "humidity": {
+        "min": 0.0,
+        "max": 100.0,
+        "training_min": 14.25803981,
+        "training_max": 99.98187601,
+        "unit": "%",
+        "label": "Humidity",
+        "integer": false
+      },
+      "ph": {
+        "min": 2.23,
+        "max": 11.21,
+        "training_min": 3.504752314,
+        "training_max": 9.926212291,
+        "unit": "",
+        "label": "pH",
+        "integer": false
+      },
+      "rainfall": {
+        "min": 0.0,
+        "max": 354.22,
+        "training_min": 20.21126747,
+        "training_max": 298.5601175,
+        "unit": "mm",
+        "label": "Rainfall",
+        "integer": false
+      }
     },
-    "classes": ["apple", "banana", "blackgram", "chickpea", "coconut", "coffee", "cotton", "grapes", "jute", "kidneybeans", "lentil", "maize", "mango", "mothbeans", "mungbean", "muskmelon", "orange", "papaya", "pigeonpeas", "pomegranate", "rice", "watermelon"]
+    "input_ranges": {
+      "N": {
+        "min": 0.0,
+        "max": 140.0,
+        "mean": 50.72987012987013,
+        "std": 36.95486267362913
+      },
+      "P": {
+        "min": 5.0,
+        "max": 145.0,
+        "mean": 53.323376623376625,
+        "std": 32.90329776079862
+      },
+      "K": {
+        "min": 5.0,
+        "max": 205.0,
+        "mean": 48.108441558441555,
+        "std": 50.67509734324217
+      },
+      "temperature": {
+        "min": 8.825674745,
+        "max": 43.67549305,
+        "mean": 25.635262794361036,
+        "std": 5.0635322056549645
+      },
+      "humidity": {
+        "min": 14.25803981,
+        "max": 99.98187601,
+        "mean": 71.46554150248701,
+        "std": 22.301108084061674
+      },
+      "ph": {
+        "min": 3.504752314,
+        "max": 9.926212291,
+        "mean": 6.466757575988312,
+        "std": 0.7784084893950454
+      },
+      "rainfall": {
+        "min": 20.21126747,
+        "max": 298.5601175,
+        "mean": 103.74260369325324,
+        "std": 55.370687016981876
+      }
+    },
+    "classes": [
+      "apple",
+      "banana",
+      "blackgram",
+      "chickpea",
+      "coconut",
+      "coffee",
+      "cotton",
+      "grapes",
+      "jute",
+      "kidneybeans",
+      "lentil",
+      "maize",
+      "mango",
+      "mothbeans",
+      "mungbean",
+      "muskmelon",
+      "orange",
+      "papaya",
+      "pigeonpeas",
+      "pomegranate",
+      "rice",
+      "watermelon"
+    ]
   },
   "yield_prediction": {
-    "crops": ["Cassava", "Maize", "Plantains and others", "Potatoes", "Rice, paddy", "Sorghum", "Soybeans", "Sweet potatoes", "Wheat", "Yams"],
-    "areas": ["Albania", "Algeria", "Angola", "Argentina", "Armenia", "..."],
-    "input_ranges": {
-      "Year": { "min": 1990.0, "max": 2008.0 },
-      "average_rain_fall_mm_per_year": { "min": 51.0, "max": 3240.0 },
-      "pesticides_tonnes": { "min": 0.04, "max": 312637.0 },
-      "avg_temp": { "min": 1.61, "max": 30.02 }
+    "crops": [
+      "Cassava",
+      "Maize",
+      "Plantains and others",
+      "Potatoes",
+      "Rice, paddy",
+      "Sorghum",
+      "Soybeans",
+      "Sweet potatoes",
+      "Wheat",
+      "Yams"
+    ],
+    "areas": [
+      "Albania",
+      "Algeria",
+      "Angola",
+      "Argentina",
+      "Armenia",
+      "..."
+    ],
+    "allowed_ranges": {
+      "year": {
+        "min": 1990,
+        "max": 2036,
+        "training_min": 1990,
+        "training_max": 2013,
+        "unit": "",
+        "label": "Year",
+        "integer": true
+      },
+      "rainfall_mm": {
+        "min": 0.0,
+        "max": 3877.8,
+        "training_min": 51.0,
+        "training_max": 3240.0,
+        "unit": "mm/year",
+        "label": "Average annual rainfall",
+        "integer": false
+      },
+      "pesticides_tonnes": {
+        "min": 0.0,
+        "max": 375164.39,
+        "training_min": 0.04,
+        "training_max": 312637.0,
+        "unit": "tonnes",
+        "label": "Pesticides used",
+        "integer": false
+      },
+      "temperature_c": {
+        "min": 0.0,
+        "max": 35.13,
+        "training_min": 3.12,
+        "training_max": 29.8,
+        "unit": "°C",
+        "label": "Average temperature",
+        "integer": false
+      }
     },
-    "year_range": { "min": 1990, "max": 2008, "training_max": 2013 }
-  },
-  "fertilizer_recommendation": {
-    "soil_types": ["Black", "Clayey", "Loamy", "Red", "Sandy"],
-    "crop_types": ["Barley", "Cotton", "Ground Nuts", "Maize", "Millets", "Oil seeds", "Paddy", "Pulses", "Sugarcane", "Tobacco", "Wheat"],
-    "numeric_ranges": {
-      "temperature": { "min": 25.0, "max": 38.0 },
-      "humidity": { "min": 50.0, "max": 72.0 },
-      "moisture": { "min": 25.0, "max": 65.0 },
-      "nitrogen": { "min": 4.0, "max": 42.0 },
-      "potassium": { "min": 0.0, "max": 19.0 },
-      "phosphorous": { "min": 0.0, "max": 42.0 }
+    "input_ranges": {
+      "Year": {
+        "min": 1990.0,
+        "max": 2008.0,
+        "mean": 1998.873920552677,
+        "std": 5.630635458080183
+      },
+      "average_rain_fall_mm_per_year": {
+        "min": 51.0,
+        "max": 3240.0,
+        "mean": 1166.1338514680483,
+        "std": 735.7740227079294
+      },
+      "pesticides_tonnes": {
+        "min": 0.04,
+        "max": 312637.0,
+        "mean": 30637.415423143353,
+        "std": 45286.40839347648
+      },
+      "avg_temp": {
+        "min": 3.12,
+        "max": 29.8,
+        "mean": 20.339093264248703,
+        "std": 6.486107615773463
+      }
+    },
+    "year_range": {
+      "min": 1990,
+      "max": 2036,
+      "training_min": 1990,
+      "training_max": 2013
     }
   },
+  "fertilizer_recommendation": {
+    "soil_types": [
+      "Black",
+      "Clayey",
+      "Loamy",
+      "Red",
+      "Sandy"
+    ],
+    "crop_types": [
+      "Barley",
+      "Cotton",
+      "Ground Nuts",
+      "Maize",
+      "Millets",
+      "Oil seeds",
+      "Paddy",
+      "Pulses",
+      "Sugarcane",
+      "Tobacco",
+      "Wheat"
+    ],
+    "classes": [
+      "10-26-26",
+      "14-35-14",
+      "17-17-17",
+      "20-20",
+      "28-28",
+      "DAP",
+      "Urea"
+    ],
+    "allowed_ranges": {
+      "temperature": {
+        "min": 21.75,
+        "max": 41.25,
+        "training_min": 25.0,
+        "training_max": 38.0,
+        "unit": "°C",
+        "label": "Temperature",
+        "integer": false
+      },
+      "humidity": {
+        "min": 44.5,
+        "max": 77.5,
+        "training_min": 50.0,
+        "training_max": 72.0,
+        "unit": "%",
+        "label": "Humidity",
+        "integer": false
+      },
+      "moisture": {
+        "min": 15.0,
+        "max": 75.0,
+        "training_min": 25.0,
+        "training_max": 65.0,
+        "unit": "%",
+        "label": "Soil moisture",
+        "integer": false
+      },
+      "nitrogen": {
+        "min": 0.0,
+        "max": 51.5,
+        "training_min": 4.0,
+        "training_max": 42.0,
+        "unit": "",
+        "label": "Nitrogen (N)",
+        "integer": false
+      },
+      "potassium": {
+        "min": 0.0,
+        "max": 23.75,
+        "training_min": 0.0,
+        "training_max": 19.0,
+        "unit": "",
+        "label": "Potassium (K)",
+        "integer": false
+      },
+      "phosphorous": {
+        "min": 0.0,
+        "max": 52.5,
+        "training_min": 0.0,
+        "training_max": 42.0,
+        "unit": "",
+        "label": "Phosphorous (P)",
+        "integer": false
+      }
+    },
+    "numeric_ranges": {
+      "temperature": {
+        "min": 25.0,
+        "max": 38.0,
+        "mean": 30.282828282828284,
+        "std": 3.502303626857917
+      },
+      "humidity": {
+        "min": 50.0,
+        "max": 72.0,
+        "mean": 59.15151515151515,
+        "std": 5.840330638466013
+      },
+      "moisture": {
+        "min": 25.0,
+        "max": 65.0,
+        "mean": 43.18181818181818,
+        "std": 11.271567658352094
+      },
+      "nitrogen": {
+        "min": 4.0,
+        "max": 42.0,
+        "mean": 18.90909090909091,
+        "std": 11.599692913854781
+      },
+      "potassium": {
+        "min": 0.0,
+        "max": 19.0,
+        "mean": 3.3838383838383836,
+        "std": 5.814666661277922
+      },
+      "phosphorous": {
+        "min": 0.0,
+        "max": 42.0,
+        "mean": 18.606060606060606,
+        "std": 13.476978240172585
+      }
+    }
+  },
+  "disease_detection": {
+    "max_upload_mb": 8,
+    "accepted_formats": [
+      "image/jpeg",
+      "image/png",
+      "image/webp"
+    ],
+    "num_classes": 4
+  },
   "crop_names": {
+    "Barley": "Barley",
+    "Cassava": "Cassava",
+    "Cotton": "Cotton",
+    "Ground Nuts": "Groundnuts",
+    "Maize": "Maize",
+    "Millets": "Millets",
+    "Oil seeds": "Oilseeds",
+    "Paddy": "Rice (paddy)",
+    "Plantains and others": "Plantains and others",
+    "Potatoes": "Potatoes",
+    "Pulses": "Pulses",
+    "Rice, paddy": "Rice (paddy)",
+    "Sorghum": "Sorghum",
+    "Soybeans": "Soybeans",
+    "Sugarcane": "Sugarcane",
+    "Sweet potatoes": "Sweet potatoes",
+    "Tobacco": "Tobacco",
+    "Wheat": "Wheat",
+    "Yams": "Yams",
     "apple": "Apple",
     "banana": "Banana",
-    "blackgram": "Blackgram",
+    "blackgram": "Black gram",
+    "chickpea": "Chickpea",
+    "coconut": "Coconut",
+    "coffee": "Coffee",
+    "cotton": "Cotton",
+    "grapes": "Grapes",
+    "jute": "Jute",
+    "kidneybeans": "Kidney beans",
+    "lentil": "Lentil",
+    "maize": "Maize",
+    "mango": "Mango",
+    "mothbeans": "Moth beans",
+    "mungbean": "Mung bean",
+    "muskmelon": "Muskmelon",
+    "orange": "Orange",
+    "papaya": "Papaya",
+    "pigeonpeas": "Pigeon peas",
+    "pomegranate": "Pomegranate",
     "rice": "Rice",
-    "wheat": "Wheat",
-    "..." : "..."
+    "watermelon": "Watermelon"
   }
 }
 ```
 
 ---
 
-### 4. Crop Recommendation
-* **Route:** `POST /predict/crop`
-* **Request (application/json):**
+## POST /predict/crop
+
+Request (first row of `Crop_recommendation.csv`, labelled *rice*):
+
 ```json
-{
-  "N": 90.0,
-  "P": 42.0,
-  "K": 43.0,
-  "temperature": 20.8,
-  "humidity": 82.0,
-  "ph": 6.5,
-  "rainfall": 202.9
-}
+{"N": 90, "P": 42, "K": 43, "temperature": 20.87974371, "humidity": 82.00274423, "ph": 6.502985292, "rainfall": 202.9355362}
 ```
-* **Response (200 OK):**
+
+200:
+
 ```json
 {
   "top_crop": "rice",
-  "top_probability": 0.9966,
+  "top_crop_display_name": "Rice",
+  "top_probability": 0.996,
   "recommendations": [
     {
       "crop": "rice",
-      "probability": 0.9966,
-      "percentage": "99.7%"
+      "display_name": "Rice",
+      "probability": 0.996,
+      "percentage": "99.6%"
     },
     {
       "crop": "jute",
-      "probability": 0.0034,
-      "percentage": "0.3%"
+      "display_name": "Jute",
+      "probability": 0.004,
+      "percentage": "0.4%"
     },
     {
       "crop": "coffee",
+      "display_name": "Coffee",
       "probability": 0.0,
       "percentage": "0.0%"
     }
-  ]
+  ],
+  "inputs": {
+    "N": 90.0,
+    "P": 42.0,
+    "K": 43.0,
+    "temperature": 20.87974371,
+    "humidity": 82.00274423,
+    "ph": 6.502985292,
+    "rainfall": 202.9355362
+  }
 }
 ```
-* **Error Response (422 Unprocessable Content):**
+
+422, value out of range:
+
 ```json
 {
   "error": {
     "code": "validation_error",
-    "message": "Validation error: ph: Input should be greater than or equal to 1",
-    "details": ["ph: Input should be greater than or equal to 1"]
+    "message": "pH must be between 2.23 and 11.21 (you entered 15).",
+    "details": [
+      "pH must be between 2.23 and 11.21 (you entered 15)."
+    ]
   }
 }
 ```
 
----
+422, schema errors (a string instead of a number, a missing field):
 
-### 5. Crop Yield Prediction
-* **Route:** `POST /predict/yield`
-* **Request (application/json):**
+```json
+{
+  "error": {
+    "code": "validation_error",
+    "message": "Validation error: N: Input should be a valid number",
+    "details": [
+      "N: Input should be a valid number",
+      "ph: Field required"
+    ]
+  }
+}
+```
+
+## POST /predict/yield
+
+`area` is optional. A known country uses the **with-country model** (Variant B); an empty or unknown country uses the
+**no-country model** (Variant A, `variant_a/`). `variant_used` and `variant_label` say which one answered.
+`year` must be an integer. Years in the data period (1990–2013) give no warning;
+later years up to 2036 are accepted with a warning, because tree models cannot extrapolate trends.
+
+Request (India, Maize, 2010; recorded yield 25,401 hg/ha):
+
+```json
+{"crop": "Maize", "year": 2010, "rainfall_mm": 1083, "pesticides_tonnes": 40093.69, "temperature_c": 26.51, "area": "India"}
+```
+
+200:
+
 ```json
 {
   "crop": "Maize",
   "year": 2010,
-  "rainfall_mm": 1100.0,
-  "pesticides_tonnes": 1200.0,
-  "temperature_c": 22.5,
-  "area": "India"
-}
-```
-* **Response (200 OK):**
-```json
-{
-  "crop": "Maize",
-  "year": 2010,
-  "yield_hg_ha": 35240.25,
-  "yield_t_ha": 3.524,
-  "prediction_interval_80_hg_ha": [29810.0, 41250.0],
-  "prediction_interval_80_t_ha": [2.981, 4.125],
-  "variant_used": "with_country (Variant B)",
-  "warnings": [],
-  "note": "Trained on national yearly FAO statistical datasets, representing national macro averages rather than micro field-level soil precision."
-}
-```
-* **Response when Area is omitted or unrecognized (200 OK):**
-```json
-{
-  "crop": "Maize",
-  "year": 2025,
-  "yield_hg_ha": 28410.0,
-  "yield_t_ha": 2.841,
-  "prediction_interval_80_hg_ha": [24100.0, 33500.0],
-  "prediction_interval_80_t_ha": [2.41, 3.35],
-  "variant_used": "no_country (Variant A)",
-  "warnings": [
-    "Year 2025 is outside the training period (1990-2013). Tree-based regressors cannot extrapolate temporal trends; predictions may saturate.",
-    "Country 'Atlantis' is not recognized in training records. Defaulting to Variant A model trained without country features."
+  "area": "India",
+  "yield_t_ha": 2.2389,
+  "yield_hg_ha": 22388.93,
+  "prediction_interval_80_t_ha": [
+    1.945,
+    3.4384
   ],
-  "note": "Trained on national yearly FAO statistical datasets, representing national macro averages rather than micro field-level soil precision."
+  "prediction_interval_80_hg_ha": [
+    19450.14,
+    34383.52
+  ],
+  "variant_used": "with_country",
+  "variant_label": "With-country model (Variant B)",
+  "warnings": [],
+  "inputs": {
+    "crop": "Maize",
+    "year": 2010,
+    "rainfall_mm": 1083.0,
+    "pesticides_tonnes": 40093.69,
+    "temperature_c": 26.51,
+    "area": "India"
+  },
+  "note": "Trained on national yearly FAO statistics (country averages), not field-level measurements. Rainfall is the country's long-term average in mm per year and pesticides are the country's total use in tonnes."
 }
 ```
 
----
+200, unknown country and a year after the data period:
 
-### 6. Fertilizer Recommendation
-* **Route:** `POST /predict/fertilizer`
-* **Request (application/json):**
 ```json
 {
-  "temperature": 26.0,
-  "humidity": 52.0,
-  "moisture": 38.0,
-  "soil_type": "Sandy",
-  "crop_type": "Maize",
-  "nitrogen": 37.0,
-  "potassium": 0.0,
-  "phosphorous": 0.0
+  "crop": "Maize",
+  "year": 2020,
+  "area": null,
+  "yield_t_ha": 2.1695,
+  "yield_hg_ha": 21694.84,
+  "prediction_interval_80_t_ha": [
+    2.1524,
+    3.1019
+  ],
+  "prediction_interval_80_hg_ha": [
+    21523.74,
+    31019.14
+  ],
+  "variant_used": "no_country",
+  "variant_label": "No-country model (Variant A)",
+  "warnings": [
+    "Year 2020 is outside the data period (1990-2013). Tree models cannot extrapolate trends, so the forecast stays close to the last known years.",
+    "Country 'Atlantis' is not in the training data, so the no-country model was used. Closest known countries: Albania, Netherlands."
+  ],
+  "inputs": {
+    "crop": "Maize",
+    "year": 2020,
+    "rainfall_mm": 1083.0,
+    "pesticides_tonnes": 40093.69,
+    "temperature_c": 26.51,
+    "area": "Atlantis"
+  },
+  "note": "Trained on national yearly FAO statistics (country averages), not field-level measurements. Rainfall is the country's long-term average in mm per year and pesticides are the country's total use in tonnes."
 }
 ```
-* **Response (200 OK):**
+
+## POST /predict/fertilizer
+
+`soil_type` and `crop_type` must be values from `/meta/options` (matching ignores case and spaces; the canonical
+spelling is echoed in `inputs`).
+
+```json
+{"temperature": 26, "humidity": 52, "moisture": 38, "soil_type": "Sandy", "crop_type": "Maize", "nitrogen": 37, "potassium": 0, "phosphorous": 0}
+```
+
+200:
+
 ```json
 {
   "top_fertilizer": "Urea",
-  "top_confidence": 0.885,
+  "top_confidence": 0.535,
   "recommendations": [
     {
       "fertilizer": "Urea",
-      "probability": 0.885,
-      "confidence_pct": "88.5%"
-    },
-    {
-      "fertilizer": "DAP",
-      "probability": 0.075,
-      "confidence_pct": "7.5%"
+      "probability": 0.535,
+      "confidence_pct": "53.5%"
     },
     {
       "fertilizer": "28-28",
-      "probability": 0.04,
-      "confidence_pct": "4.0%"
+      "probability": 0.1772,
+      "confidence_pct": "17.7%"
+    },
+    {
+      "fertilizer": "20-20",
+      "probability": 0.1088,
+      "confidence_pct": "10.9%"
     }
   ],
   "inputs": {
     "temperature": 26.0,
     "humidity": 52.0,
     "moisture": 38.0,
-    "soil_type": "Sandy",
-    "crop_type": "Maize",
     "nitrogen": 37.0,
     "potassium": 0.0,
-    "phosphorous": 0.0
+    "phosphorous": 0.0,
+    "soil_type": "Sandy",
+    "crop_type": "Maize"
   },
-  "note": "Trained on a compact experimental dataset (99 rows). Treat as advisory and verify with local agronomists."
+  "note": "Trained on a small public dataset (99 rows). Treat the result as advisory and confirm with a soil test or a local agronomist."
 }
 ```
 
----
+422:
 
-### 7. Plant Disease Detection & Grad-CAM
-* **Route:** `POST /predict/disease?gradcam=true`
-* **Content-Type:** `multipart/form-data`
-* **Parameters:**
-  * `file`: Uploaded leaf image (JPEG, PNG, WEBP, max 8MB)
-  * `gradcam`: boolean query parameter (default: `true`)
-* **Response (200 OK):**
+```json
+{
+  "error": {
+    "code": "validation_error",
+    "message": "Unknown soil type 'Martian'. Allowed: Black, Clayey, Loamy, Red, Sandy.",
+    "details": [
+      "soil type: must be one of Black, Clayey, Loamy, Red, Sandy"
+    ]
+  }
+}
+```
+
+## POST /predict/disease?gradcam=true|false
+
+`multipart/form-data` with one field, `file` (JPEG, PNG or WEBP; MPO phone JPEGs are accepted). The server reads at most
+`MAX_UPLOAD_MB` + 1 bytes, verifies the real content with Pillow, applies the EXIF orientation and runs the model under a lock.
+`confidence` is temperature-calibrated when `calibrated` is true. When `uncertain` is true
+(`confidence < uncertainty_threshold`), the result must not be presented as a diagnosis.
+`gradcam_base64` is a PNG (no `data:` prefix) resized to the photo's aspect ratio so it lines up with the original.
+
+200 (**untrained stand-in model**: shape only; base64 truncated):
+
 ```json
 {
   "predicted_crop": "Tomato",
-  "predicted_disease": "Early blight",
-  "predicted_class": "Tomato___Early_blight",
-  "confidence": 0.9421,
-  "uncertain": false,
+  "predicted_disease": "d0",
+  "predicted_class": "Tomato___d0",
+  "confidence": 0.25,
+  "uncertain": true,
+  "uncertainty_threshold": 0.65,
+  "calibrated": true,
   "top_predictions": [
     {
-      "class_index": 28,
-      "class_label": "Tomato___Early_blight",
+      "class_index": 0,
+      "class_label": "Tomato___d0",
       "crop_name": "Tomato",
-      "disease_name": "Early blight",
-      "confidence": 0.9421,
-      "percentage": "94.2%"
+      "disease_name": "d0",
+      "confidence": 0.25,
+      "percentage": "25.0%"
     },
     {
-      "class_index": 33,
-      "class_label": "Tomato___Target_Spot",
+      "class_index": 2,
+      "class_label": "Tomato___d2",
       "crop_name": "Tomato",
-      "disease_name": "Target Spot",
-      "confidence": 0.0412,
-      "percentage": "4.1%"
+      "disease_name": "d2",
+      "confidence": 0.25,
+      "percentage": "25.0%"
     },
     {
-      "class_index": 30,
-      "class_label": "Tomato___Late_blight",
+      "class_index": 1,
+      "class_label": "Tomato___d1",
       "crop_name": "Tomato",
-      "disease_name": "Late blight",
-      "confidence": 0.0125,
-      "percentage": "1.3%"
+      "disease_name": "d1",
+      "confidence": 0.25,
+      "percentage": "25.0%"
     }
   ],
-  "gradcam_base64": "iVBORw0KGgoAAAANSUhEUgAAAOAAAADgCAYAAAA...",
-  "note": "Trained on laboratory single-leaf images against uniform backgrounds. Accuracy on real field photos with complex shadows or multiple leaves may differ."
+  "gradcam_base64": "iVBORw0KGgoAAAANSUhEUgAAASwAAADICAIAAADd...(truncated)",
+  "note": "Trained on laboratory photos of single leaves on plain backgrounds (PlantVillage). Accuracy on field photos with shadows, soil or several leaves can be much lower."
 }
 ```
-* **Error: Unsupported Media Type (415):**
+
+415, not an image:
+
 ```json
 {
   "error": {
     "code": "unsupported_media_type",
-    "message": "Invalid image file: cannot identify image file. Supported formats: JPEG, PNG, WEBP.",
+    "message": "The file is not a valid image. Upload a JPEG, PNG or WEBP photo.",
     "details": []
   }
 }
 ```
-* **Error: File Too Large (413):**
+
+413, too large:
+
 ```json
 {
   "error": {
@@ -420,53 +841,88 @@ Every error returned by the API (4xx and 5xx) strictly adheres to the following 
 }
 ```
 
+503 when `artifacts/disease_detection/disease_model.keras` is missing (the state of the development machine):
+
+```json
+{"error": {"code": "model_unavailable", "message": "Model 'disease_detection' is currently unavailable: FileNotFoundError: disease_model.keras not found in artifacts\\disease_detection", "details": []}}
+```
+
 ---
 
-### 8. Prediction History
-* **Route:** `GET /history?model=crop_recommendation&limit=20&offset=0`
-* **Response (200 OK):**
+## GET /history?model=&limit=20&offset=0
+
+`model` (optional) is one of the four model keys; `limit` is 1–100. Newest first. `created_at` is UTC with an explicit offset.
+
 ```json
 {
   "items": [
     {
-      "id": 1,
-      "created_at": "2026-11-13T10:14:02.123456+00:00",
-      "model": "crop_recommendation",
+      "id": 5,
+      "created_at": "2026-12-11T07:01:35.170529+00:00",
+      "model": "disease_detection",
       "input": {
-        "N": 90.0,
-        "P": 42.0,
-        "K": 43.0,
-        "temperature": 20.8,
-        "humidity": 82.0,
-        "ph": 6.5,
-        "rainfall": 202.9
+        "filename": "leaf.jpg",
+        "content_type": "image/jpeg",
+        "size_bytes": 1616,
+        "gradcam": true
       },
       "output": {
-        "top_crop": "rice",
-        "top_probability": 0.9966,
-        "recommendations": [
-          { "crop": "rice", "probability": 0.9966, "percentage": "99.7%" }
-        ]
+        "predicted_crop": "Tomato",
+        "predicted_disease": "d0",
+        "predicted_class": "Tomato___d0",
+        "confidence": 0.25,
+        "uncertain": true,
+        "uncertainty_threshold": 0.65,
+        "calibrated": true,
+        "top_predictions": [
+          {
+            "class_index": 0,
+            "class_label": "Tomato___d0",
+            "crop_name": "Tomato",
+            "disease_name": "d0",
+            "confidence": 0.25,
+            "percentage": "25.0%"
+          },
+          {
+            "class_index": 2,
+            "class_label": "Tomato___d2",
+            "crop_name": "Tomato",
+            "disease_name": "d2",
+            "confidence": 0.25,
+            "percentage": "25.0%"
+          },
+          {
+            "class_index": 1,
+            "class_label": "Tomato___d1",
+            "crop_name": "Tomato",
+            "disease_name": "d1",
+            "confidence": 0.25,
+            "percentage": "25.0%"
+          }
+        ],
+        "note": "Trained on laboratory photos of single leaves on plain backgrounds (PlantVillage). Accuracy on field photos with shadows, soil or several leaves can be much lower."
       },
-      "model_version": "1.0.0"
+      "model_version": "test"
     }
   ],
-  "total": 1,
-  "limit": 20,
+  "total": 5,
+  "limit": 1,
   "offset": 0
 }
 ```
 
-* **Route:** `DELETE /history/{id}`
-* **Response (200 OK):**
+## DELETE /history/{id}
+
 ```json
 {
   "success": true,
-  "id": 1,
-  "message": "Prediction record #1 deleted successfully."
+  "id": 5,
+  "message": "Prediction record #5 deleted successfully."
 }
 ```
-* **Error: Not Found (404):**
+
+404:
+
 ```json
 {
   "error": {

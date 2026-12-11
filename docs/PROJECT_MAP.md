@@ -1,0 +1,152 @@
+# Project map
+
+Smart Farming Assistant: a React + Vite frontend, a FastAPI backend with SQLite history, and four models
+(scikit-learn and TensorFlow/Keras). Trained artifacts live in `artifacts/` and are **not** in git.
+
+## Tree (tracked files, simplified)
+
+```
+.
+├── README.md                  setup and run steps (Windows PowerShell)
+├── requirements.txt           ML pins; must match the artifacts' library_versions
+├── requirements-lock.txt      exact environment the tests passed in (pip freeze of .venv)
+├── .env.example               backend settings (copy to .env, git-ignored)
+├── start_all.bat / start_backend.bat / start_frontend.bat   double-click launchers
+├── pytest.ini                 root test config (ml/*/tests)
+├── docs/
+│   ├── api.md                 API contract with real captured responses
+│   └── PROJECT_MAP.md         this file
+├── ml/
+│   ├── common/                logger, metrics, plots, seed, crop_names.json (display names)
+│   ├── crop_recommendation/   train.py, config.yaml, src/, inference.py, tests/
+│   ├── fertilizer_recommendation/  same layout
+│   ├── yield_prediction/      same layout; trains Variant B (with country) and Variant A (no country)
+│   └── disease_detection/     train.py (Colab notebook in notebooks/), src/inference.py, src/gradcam.py
+├── backend/
+│   ├── app/
+│   │   ├── main.py            app factory, lifespan (load + warm models), CORS, error handlers, request log
+│   │   ├── config.py          Settings from .env; artifact paths
+│   │   ├── registry.py        loads every model once, keeps going if one fails; disease lock
+│   │   ├── db.py, models.py   SQLAlchemy engine/session; PredictionHistory table
+│   │   ├── errors.py          {"error": {code, message, details}} for every failure
+│   │   ├── routers/           one thin router per endpoint group
+│   │   ├── schemas/           Pydantic request/response models (strict, finite numbers, no extra fields)
+│   │   └── services/          ranges.py (limits from artifacts), one service per model, meta, history helper
+│   ├── tests/                 pytest: API, validation, uploads, history, dataset smoke tests
+│   └── requirements-backend.txt
+├── frontend/
+│   ├── vite.config.ts         dev proxy /api -> http://127.0.0.1:8000
+│   └── src/
+│       ├── api/client.ts, types.ts    fetch wrapper and types matching docs/api.md
+│       ├── lib/numeric.ts             exact numeric parsing/validation (+ numeric.test.ts)
+│       ├── lib/useNumericForm.ts      raw-string form state, blur/submit validation
+│       ├── components/                NumericField, InputsUsed, ModelStatus, Layout, Combobox, ...
+│       └── pages/                     Overview, Crop, Disease, Yield, Fertilizer, History
+└── scripts/                   yield training/speed profiling helpers (not used at runtime)
+```
+
+Not tracked: `data/` (datasets), `artifacts/` (trained models), `reports/`, `catboost_info/`, `.venv/`,
+`frontend/node_modules/`, `frontend/dist/`, `.env`, `backend/data/` (SQLite history).
+
+## Models and artifacts
+
+| Model | Artifact folder | Files the backend loads | Algorithm (local run) |
+|---|---|---|---|
+| Crop recommendation | `artifacts/crop_recommendation` | `crop_model.joblib`, `label_encoder.joblib`, `feature_order.json`, `input_ranges.json`, `classes.json`, `metadata.json` | GaussianNB, full run |
+| Fertilizer recommendation | `artifacts/fertilizer_recommendation` | `fertilizer_model.joblib`, `numeric_ranges.json`, `allowed_categories.json`, `classes.json`, `feature_order.json`, `metadata.json` | RandomForest, full run |
+| Yield prediction | `artifacts/yield_prediction` (+ `variant_a/`) | `yield_model.joblib`, `quantile_low_model.joblib`, `quantile_high_model.joblib`, `input_ranges.json`, `valid_categories.json`, `feature_order.json`, `metadata.json` | RandomForest, **quick** run (see below) |
+| Disease detection | `artifacts/disease_detection` | `disease_model.keras`, `class_names.json`, `metadata.json` (temperature, uncertainty threshold) | Keras CNN, trained in Colab |
+
+State on the development machine (checked: all files non-empty, every `metadata.json` valid JSON):
+
+* `artifacts/yield_prediction/` is **empty**: the full training run crashed after the GroupKFold stage
+  (traceback in `reports/yield_prediction/console.log`). The quick run in `artifacts/yield_prediction_quick`
+  is complete and is used through `YIELD_MODEL_DIR=artifacts/yield_prediction_quick` in `.env`. Its 80 % interval
+  covers about 61–67 % of actual values on the data (below nominal; a quick-run limitation).
+* `artifacts/disease_detection/` **does not exist**: `disease_model.keras` was not found on this machine.
+  The backend starts without it: `/health` reports `degraded`, `/predict/disease` answers 503.
+  Copy the Colab output (the three files above) into `artifacts/disease_detection/` to enable it.
+* `artifacts/fertilizer_recommendation_quick` exists but is not used (the full run is).
+
+## Data flow
+
+```
+Page (frontend/src/pages/CropPage.tsx)
+  └─ text fields → lib/numeric.ts parse/validate (ranges from GET /meta/options)
+     └─ api/client.ts  POST /api/v1/predict/crop  (Vite proxy → :8000)
+        └─ routers/crop.py → services/crop_service.py
+           ├─ services/ranges.py check_ranges (422 with a specific message)
+           ├─ registry.crop_predictor (ml/crop_recommendation/inference.py, strict range check on)
+           │    └─ artifacts/crop_recommendation/*.joblib
+           └─ services/common.py record_prediction → SQLite prediction_history
+```
+
+The other models follow the same path:
+
+| Page | Endpoint | Router → service | Inference | Notes |
+|---|---|---|---|---|
+| YieldPage | `POST /predict/yield` | `yield_.py` → `yield_service.py` | `ml/yield_prediction/inference.py` | with-country model when the country is known, else `variant_a/` |
+| FertilizerPage | `POST /predict/fertilizer` | `fertilizer.py` → `fertilizer_service.py` | `ml/fertilizer_recommendation/inference.py` | soil/crop matched to the artifact categories |
+| DiseasePage | `POST /predict/disease` | `disease.py` → `disease_service.py` | `ml/disease_detection/src/inference.py` + `gradcam.py` | Pillow validation and EXIF fix first; one prediction at a time (lock) |
+| HistoryPage, Overview | `GET /history`, `DELETE /history/{id}` | `history.py` | — | |
+| all pages | `GET /health`, `/models`, `/meta/options` | `health.py`, `meta.py` → `meta_service.py` | — | ranges and categories read from the artifacts |
+
+## Endpoints
+
+All under `/api/v1`; see `docs/api.md` for the request/response bodies.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | app and per-model status (`ok` / `degraded`) |
+| GET | `/models` | model catalog: version, run mode, metrics, limitations |
+| GET | `/meta/options` | form categories and allowed numeric ranges |
+| POST | `/predict/crop` | crop ranking (top 3) |
+| POST | `/predict/yield` | yield in t/ha and hg/ha, interval, variant used |
+| POST | `/predict/fertilizer` | fertilizer ranking (top 3) |
+| POST | `/predict/disease?gradcam=true\|false` | multipart image → top 3, calibrated confidence, uncertain flag, Grad-CAM PNG |
+| GET | `/history?model=&limit=&offset=` | saved predictions, newest first |
+| DELETE | `/history/{id}` | delete one record |
+
+## Environment variables
+
+Backend (`.env` in the repository root; relative paths are resolved from the root):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ARTIFACTS_DIR` | `artifacts` | folder with one sub-folder per model |
+| `CROP_MODEL_DIR`, `FERTILIZER_MODEL_DIR`, `YIELD_MODEL_DIR`, `DISEASE_MODEL_DIR` | empty | per-model override of `ARTIFACTS_DIR/<model>` |
+| `DATABASE_URL` | `sqlite:///backend/data/app.db` | history database |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | comma-separated or JSON list |
+| `MAX_UPLOAD_MB` | `8` | leaf-photo size limit |
+
+Frontend: `VITE_API_URL` (optional; default `/api/v1` through the Vite proxy).
+
+## Library versions: artifacts vs environments
+
+The pickled scikit-learn models only load with the version they were saved with.
+
+| Library | Artifact `library_versions` (crop, yield) | Global Python on this machine | `.venv` (used) |
+|---|---|---|---|
+| Python | 3.11.9 | 3.11.9 | 3.11.9 |
+| scikit-learn | 1.9.1 | **1.5.2** (fertilizer fails: `'ColumnTransformer' object has no attribute 'force_int_remainder_cols'`) | 1.9.1 |
+| pandas | 3.0.5 | **2.2.3** | 3.0.5 |
+| joblib | 1.6.0 | **1.4.2** | 1.6.0 |
+| numpy | 2.4.6 | 2.4.6 | 2.4.6 |
+| xgboost / lightgbm | 3.2.0 / 4.7.0 | 3.2.0 / 4.7.0 | 3.2.0 / 4.7.0 |
+| catboost / optuna (yield) | 1.2.10 / 5.0.0 | 1.2.10 / not checked | 1.2.10 / 5.0.0 |
+| tensorflow | (disease metadata not available) | **missing** | 2.21.0 (Keras 3.16) |
+| fastapi / sqlalchemy | — | 0.115.0 / **missing** | 0.167.0 / 2.1.10 |
+
+* Fertilizer `metadata.json` has no `library_versions` (and no `artifact_version`, so `/models` reports version
+  `unknown`); it loads and scores 100 % on its dataset under scikit-learn 1.9.1.
+* The artifacts were trained on Windows 10 (build 19045); this machine runs Windows 11. No effect was observed.
+* Use `.venv` (`requirements.txt` pins exactly these versions); the global Python cannot load the models.
+
+## How to run
+
+See `README.md`. In short (PowerShell, repository root):
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+cd frontend; npm run dev
+```

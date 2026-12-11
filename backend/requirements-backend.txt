@@ -1,3 +1,6 @@
+# Backend service dependencies. Install together with the ML pins in ../requirements.txt
+# (which also provides pillow, pytest and tensorflow):
+#   .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r backend\requirements-backend.txt
 fastapi>=0.111.0,<1.0.0
 uvicorn[standard]>=0.29.0,<1.0.0
 pydantic>=2.7.0,<3.0.0

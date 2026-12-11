@@ -3,37 +3,43 @@
 Production REST API serving four agricultural Machine Learning models:
 1. **Crop Recommendation** (Multiclass classification with probability ranking)
 2. **Plant Disease Detection** (Vision classification with calibrated uncertainty and Grad-CAM attention maps)
-3. **Crop Yield Prediction** (Regression with dual-variant fallback and 80% prediction intervals)
+3. **Crop Yield Prediction** (Regression with a with-country and a no-country model, t/ha and hg/ha, 10th–90th percentile interval)
 4. **Fertilizer Recommendation** (Multiclass classification for soil nutrient balancing)
 
 ---
 
 ## 1. Setup & Installation
 
-From the repository root:
+See the root `README.md` ("Setup") for creating `.venv`. In short, from the repository root:
 
 ```powershell
-# Activate Python 3.11 virtual environment
-.\.venv\Scripts\Activate.ps1
-
-# Install backend dependencies
-python -m pip install -r backend/requirements-backend.txt
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r backend\requirements-backend.txt
+Copy-Item .env.example .env
 ```
+
+The versions in `requirements.txt` must match the versions the artifacts were trained with
+(`library_versions` in each `metadata.json`): a pickle made with scikit-learn 1.9.1 does not load under 1.5.
+`requirements-lock.txt` holds the exact environment the tests passed in.
 
 ---
 
 ## 2. Running the Server
 
-Start Uvicorn from the `backend/` directory:
+From the repository root:
 
 ```powershell
-cd backend
-python -m uvicorn app.main:app --reload --port 8000
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
 ```
 
-The server binds to `http://localhost:8000`.
-* Interactive OpenAPI Documentation: `http://localhost:8000/docs`
-* Alternative ReDoc: `http://localhost:8000/redoc`
+* Interactive OpenAPI documentation: `http://127.0.0.1:8000/docs`
+* API contract with real example responses: `docs/api.md`
+
+Models load once at startup. A model whose artifact is missing or broken is reported in `/api/v1/health`
+(`status: "degraded"`) and its endpoint answers 503; the others keep working.
+
+Settings come from `.env` (see `.env.example`): `ARTIFACTS_DIR`, optional per-model `*_MODEL_DIR`,
+`DATABASE_URL`, `CORS_ORIGINS`, `MAX_UPLOAD_MB`.
 
 ---
 
@@ -42,8 +48,10 @@ The server binds to `http://localhost:8000`.
 From the repository root:
 
 ```powershell
-python -m pytest backend/tests/ -v
+.\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
+
+Tests for a model whose artifact is missing are skipped with the reason shown (`-rs`).
 
 ---
 
@@ -110,12 +118,9 @@ Invoke-RestMethod -Uri "http://localhost:8000/api/v1/predict/fertilizer" -Method
 ```
 
 ### 4. Predict Plant Disease with Grad-CAM
+Windows PowerShell 5.1 has no `-Form` parameter, so use the bundled `curl.exe` (replace the path with a leaf photo):
 ```powershell
-$filePath = "artifacts/disease_detection/sample_images/sample_00_leaf.jpg"
-$form = @{
-    file = Get-Item -Path $filePath
-}
-Invoke-RestMethod -Uri "http://localhost:8000/api/v1/predict/disease?gradcam=true" -Method Post -Form $form | ConvertTo-Json -Depth 4
+curl.exe -s -X POST "http://localhost:8000/api/v1/predict/disease?gradcam=true" -F "file=@C:\path\to\leaf.jpg"
 ```
 
 ### 5. Prediction History & Deletion
