@@ -1,62 +1,52 @@
 import difflib
 from typing import Any, Dict
-from app.registry import get_registry
-from app.errors import ModelUnavailableException, AppException
+
+from app.errors import AppException
+from app.services.common import require_model
+from app.services.ranges import check_ranges
+
+NOTE = (
+    "Trained on a small public dataset (99 rows). Treat the result as advisory and "
+    "confirm with a soil test or a local agronomist."
+)
 
 
-def predict_fertilizer_recommendation(
-    temperature: float,
-    humidity: float,
-    moisture: float,
-    soil_type: str,
-    crop_type: str,
-    nitrogen: float,
-    potassium: float,
-    phosphorous: float,
-    k: int = 3,
-) -> Dict[str, Any]:
-    """Execute fertilizer recommendation inference using loaded model."""
-    registry = get_registry()
-    model_info = registry.get_model("fertilizer_recommendation")
-    if not model_info or not model_info.is_loaded or model_info.predictor is None:
-        raise ModelUnavailableException("fertilizer_recommendation", model_info.error if model_info else "Not registered")
+def _canonical(value: str, valid: Dict[str, str], what: str) -> str:
+    """Map a category to the exact spelling the model was trained on (case/space-insensitive)."""
+    key = value.strip().lower()
+    if key in valid:
+        return valid[key]
+    squashed = {k.replace(" ", ""): v for k, v in valid.items()}
+    if key.replace(" ", "") in squashed:  # e.g. 'Ground Nuts' -> 'GroundNuts'
+        return squashed[key.replace(" ", "")]
+    allowed = sorted(valid.values())
+    matches = difflib.get_close_matches(value, allowed, n=3, cutoff=0.4)
+    hint = f" Did you mean: {', '.join(matches)}?" if matches else ""
+    raise AppException(
+        code="validation_error",
+        message=f"Unknown {what} '{value}'.{hint} Allowed: {', '.join(allowed)}.",
+        status_code=422,
+        details=[f"{what}: must be one of {', '.join(allowed)}"],
+    )
 
-    predictor = model_info.predictor
 
-    # Validate categories with helpful close-match suggestions
-    valid_soils = list(predictor.valid_soils.values())
-    if soil_type.strip().lower() not in predictor.valid_soils:
-        matches = difflib.get_close_matches(soil_type, valid_soils, n=3, cutoff=0.4)
-        suggestion = f" Did you mean: {', '.join(matches)}?" if matches else ""
-        raise AppException(
-            code="validation_error",
-            message=f"Unknown soil type '{soil_type}'.{suggestion} Allowed: {', '.join(sorted(valid_soils))}",
-            status_code=422,
-        )
-
-    valid_crops = list(predictor.valid_crops.values())
-    if crop_type.strip().lower() not in predictor.valid_crops:
-        matches = difflib.get_close_matches(crop_type, valid_crops, n=3, cutoff=0.4)
-        suggestion = f" Did you mean: {', '.join(matches)}?" if matches else ""
-        raise AppException(
-            code="validation_error",
-            message=f"Unknown crop type '{crop_type}'.{suggestion} Allowed: {', '.join(sorted(valid_crops))}",
-            status_code=422,
-        )
+def predict_fertilizer_recommendation(payload: Dict[str, Any], k: int = 3) -> Dict[str, Any]:
+    info = require_model("fertilizer_recommendation")
+    predictor = info.predictor
+    soil = _canonical(payload["soil_type"], predictor.valid_soils, "soil type")
+    crop = _canonical(payload["crop_type"], predictor.valid_crops, "crop type")
+    numeric = {k_: v for k_, v in payload.items() if k_ not in ("soil_type", "crop_type")}
+    check_ranges("fertilizer_recommendation", numeric)
 
     try:
-        raw_result = predictor.predict_top_k(
-            temperature=temperature,
-            humidity=humidity,
-            moisture=moisture,
-            soil_type=soil_type,
-            crop_type=crop_type,
-            nitrogen=nitrogen,
-            potassium=potassium,
-            phosphorous=phosphorous,
-            k=k,
-        )
+        result = predictor.predict_top_k(soil_type=soil, crop_type=crop, k=k, **numeric)
     except ValueError as ve:
         raise AppException(code="validation_error", message=str(ve), status_code=422)
 
-    return raw_result
+    return {
+        "top_fertilizer": result["top_fertilizer"],
+        "top_confidence": result["top_confidence"],
+        "recommendations": result["recommendations"],
+        "inputs": {**numeric, "soil_type": soil, "crop_type": crop},
+        "note": NOTE,
+    }

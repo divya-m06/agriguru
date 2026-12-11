@@ -1,114 +1,127 @@
 import difflib
+import warnings
 from typing import Any, Dict, List, Optional
+
+from app.errors import AppException, ModelUnavailableException
 from app.registry import get_registry
-from app.errors import ModelUnavailableException, AppException
+from app.services.common import require_model
+from app.services.ranges import check_ranges, get_allowed_ranges
+
+# The inference module warns (UserWarning) for years after its training split; the API
+# returns its own, clearer warning in the response, so silence the duplicate log line.
+warnings.filterwarnings("ignore", message=r"Year \d+ is outside the model training range", category=UserWarning)
+
+HG_PER_T = 10_000  # 1 t/ha = 10,000 hg/ha
+
+NOTE = (
+    "Trained on national yearly FAO statistics (country averages), not field-level "
+    "measurements. Rainfall is the country's long-term average in mm per year and "
+    "pesticides are the country's total use in tonnes."
+)
+
+VARIANT_LABELS = {
+    "with_country": "With-country model (Variant B)",
+    "no_country": "No-country model (Variant A)",
+}
 
 
-def predict_crop_yield(
-    crop: str,
-    year: int,
-    rainfall_mm: float,
-    pesticides_tonnes: float,
-    temperature_c: float,
-    area: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Execute crop yield prediction with dual-variant fallback and agronomic warnings."""
-    registry = get_registry()
-    model_info = registry.get_model("yield_prediction")
-    if not model_info or not model_info.is_loaded or model_info.predictor is None:
-        raise ModelUnavailableException("yield_prediction", model_info.error if model_info else "Not registered")
+def _match_crop(crop: str, valid: List[str]) -> str:
+    lookup = {c.lower(): c for c in valid}
+    key = crop.strip().lower()
+    if key in lookup:
+        return lookup[key]
+    matches = difflib.get_close_matches(crop, valid, n=3, cutoff=0.4)
+    hint = f" Did you mean: {', '.join(matches)}?" if matches else ""
+    raise AppException(
+        code="validation_error",
+        message=f"Unknown crop '{crop}'.{hint} Valid crops: {', '.join(sorted(valid))}.",
+        status_code=422,
+        details=[f"crop: must be one of {', '.join(sorted(valid))}"],
+    )
 
-    main_predictor = model_info.predictor
-    variant_a_predictor = registry.yield_variant_a_predictor
 
-    valid_crops = list(main_predictor.valid_crops)
-    valid_areas = list(main_predictor.valid_areas)
+def predict_crop_yield(crop: str, year: int, rainfall_mm: float, pesticides_tonnes: float,
+                       temperature_c: float, area: Optional[str] = None) -> Dict[str, Any]:
+    info = require_model("yield_prediction")
+    with_country = info.predictor
+    no_country = get_registry().yield_variant_a_predictor
 
-    # Validate crop item
-    if crop not in main_predictor.valid_crops:
-        # Check case-insensitive match or close match
-        crop_lower_map = {c.lower(): c for c in valid_crops}
-        if crop.strip().lower() in crop_lower_map:
-            crop = crop_lower_map[crop.strip().lower()]
-        else:
-            matches = difflib.get_close_matches(crop, valid_crops, n=3, cutoff=0.4)
-            suggestion = f" Did you mean: {', '.join(matches)}?" if matches else ""
-            raise AppException(
-                code="validation_error",
-                message=f"Unknown crop item '{crop}'.{suggestion} Valid crops: {', '.join(sorted(valid_crops))}",
-                status_code=422,
-            )
+    crop = _match_crop(crop, sorted(with_country.valid_crops))
+    check_ranges("yield_prediction", {
+        "year": year,
+        "rainfall_mm": rainfall_mm,
+        "pesticides_tonnes": pesticides_tonnes,
+        "temperature_c": temperature_c,
+    })
 
-    warnings_list: List[str] = []
-
-    # Check temporal extrapolation warning
-    if year < 1990 or year > 2013:
-        warnings_list.append(
-            f"Year {year} is outside the training period (1990-2013). "
-            "Tree-based regressors cannot extrapolate temporal trends; predictions may saturate."
+    warnings: List[str] = []
+    year_info = get_allowed_ranges()["yield_prediction"]["year"]
+    if year < year_info["training_min"] or year > year_info["training_max"]:
+        warnings.append(
+            f"Year {year} is outside the data period ({year_info['training_min']}-{year_info['training_max']}). "
+            "Tree models cannot extrapolate trends, so the forecast stays close to the last known years."
         )
 
-    # Determine model variant to use
-    use_variant_b = False
     chosen_area: Optional[str] = None
-
     if area and area.strip():
-        area_clean = area.strip()
-        area_lower_map = {a.lower(): a for a in valid_areas}
-        if area_clean.lower() in area_lower_map:
-            chosen_area = area_lower_map[area_clean.lower()]
-            use_variant_b = True
-        else:
-            matches = difflib.get_close_matches(area_clean, valid_areas, n=3, cutoff=0.4)
-            match_hint = f" (Closest matches: {', '.join(matches)})" if matches else ""
-            warnings_list.append(
-                f"Country '{area_clean}' is not recognized in training records{match_hint}. "
-                "Defaulting to Variant A model trained without country features."
+        lookup = {a.lower(): a for a in with_country.valid_areas}
+        chosen_area = lookup.get(area.strip().lower())
+        if chosen_area is None:
+            matches = difflib.get_close_matches(area.strip(), sorted(with_country.valid_areas), n=3, cutoff=0.5)
+            hint = f" Closest known countries: {', '.join(matches)}." if matches else ""
+            warnings.append(
+                f"Country '{area.strip()}' is not in the training data, so the no-country model was used.{hint}"
             )
-            use_variant_b = False
-    else:
-        use_variant_b = False
 
+    kwargs = dict(crop=crop, year=year, rainfall_mm=rainfall_mm,
+                  pesticides_tonnes=pesticides_tonnes, temperature_c=temperature_c)
     try:
-        if use_variant_b:
-            raw_res = main_predictor.predict_yield(
-                crop=crop,
-                year=year,
-                rainfall_mm=rainfall_mm,
-                pesticides_tonnes=pesticides_tonnes,
-                temperature_c=temperature_c,
-                area=chosen_area,
-            )
-            variant_used = "with_country (Variant B)"
+        if chosen_area is not None:
+            raw = with_country.predict_yield(area=chosen_area, **kwargs)
+            variant = "with_country"
         else:
-            # Fall back to Variant A
-            if variant_a_predictor is not None:
-                raw_res = variant_a_predictor.predict_yield(
-                    crop=crop,
-                    year=year,
-                    rainfall_mm=rainfall_mm,
-                    pesticides_tonnes=pesticides_tonnes,
-                    temperature_c=temperature_c,
-                    area=None,
+            if no_country is None:
+                raise ModelUnavailableException(
+                    "yield_prediction (no-country variant)",
+                    "variant_a/ is missing, so a known country must be selected.",
                 )
-                variant_used = "no_country (Variant A)"
-            else:
-                # If variant A wasn't loaded separately, fallback to main model with dummy area or raise
-                raise ModelUnavailableException("yield_prediction_variant_a", "Variant A model not available.")
+            raw = no_country.predict_yield(area=None, **kwargs)
+            variant = "no_country"
     except ValueError as ve:
         raise AppException(code="validation_error", message=str(ve), status_code=422)
 
+    # Derive both units from the same hg/ha value so they always agree exactly.
+    hg = float(raw["yield_hg_ha"])
+    interval_hg = raw.get("prediction_interval_80_hg_ha")
+    interval_t = None
+    if interval_hg is not None:
+        lo, hi = float(interval_hg[0]), float(interval_hg[1])
+        interval_hg = (round(lo, 2), round(hi, 2))
+        interval_t = (round(lo / HG_PER_T, 4), round(hi / HG_PER_T, 4))
+        if not lo <= hg <= hi:
+            warnings.append(
+                "The point forecast lies outside the 10th-90th percentile interval "
+                "(they come from different models); treat this input as uncertain."
+            )
+
     return {
-        "crop": raw_res["crop"],
-        "year": raw_res["year"],
-        "yield_hg_ha": raw_res["yield_hg_ha"],
-        "yield_t_ha": raw_res["yield_t_ha"],
-        "prediction_interval_80_hg_ha": raw_res.get("prediction_interval_80_hg_ha"),
-        "prediction_interval_80_t_ha": raw_res.get("prediction_interval_80_t_ha"),
-        "variant_used": variant_used,
-        "warnings": warnings_list,
-        "note": (
-            "Trained on national yearly FAO statistical datasets, representing national macro averages "
-            "rather than micro field-level soil precision."
-        ),
+        "crop": crop,
+        "year": int(year),
+        "area": chosen_area,
+        "yield_t_ha": round(hg / HG_PER_T, 4),
+        "yield_hg_ha": round(hg, 2),
+        "prediction_interval_80_t_ha": interval_t,
+        "prediction_interval_80_hg_ha": interval_hg,
+        "variant_used": variant,
+        "variant_label": VARIANT_LABELS[variant],
+        "warnings": warnings,
+        "inputs": {
+            "crop": crop,
+            "year": int(year),
+            "rainfall_mm": rainfall_mm,
+            "pesticides_tonnes": pesticides_tonnes,
+            "temperature_c": temperature_c,
+            "area": area.strip() if area and area.strip() else None,
+        },
+        "note": NOTE,
     }

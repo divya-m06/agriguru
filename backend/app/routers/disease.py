@@ -1,10 +1,12 @@
-import json
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy.orm import Session
+
+from app.config import settings
 from app.db import get_db
-from app.models import PredictionRecord
-from app.registry import get_registry
+from app.errors import FileTooLargeException
+from app.schemas.common import ErrorResponse
 from app.schemas.disease import DiseasePredictResponse
+from app.services.common import record_prediction
 from app.services.disease_service import predict_plant_disease
 
 router = APIRouter(prefix="/predict", tags=["Predictions"])
@@ -13,43 +15,28 @@ router = APIRouter(prefix="/predict", tags=["Predictions"])
 @router.post(
     "/disease",
     response_model=DiseasePredictResponse,
-    summary="Classify Plant Leaf Pathology & Grad-CAM",
-    description="Upload a leaf photo (JPEG, PNG, WEBP) to classify disease among 38 crop pathologies, returning uncertainty flags and Grad-CAM attention heatmap overlay.",
+    responses={400: {"model": ErrorResponse}, 413: {"model": ErrorResponse},
+               415: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+    summary="Detect leaf disease (with optional Grad-CAM)",
+    description="Multipart upload of one JPEG, PNG or WEBP leaf photo (field name 'file').",
 )
 def predict_disease(
-    file: UploadFile = File(..., description="Leaf image file (JPEG, PNG, WEBP, max 8MB)"),
-    gradcam: bool = Query(True, description="Whether to generate and attach Grad-CAM attention overlay"),
+    file: UploadFile = File(..., description="Leaf photo: JPEG, PNG or WEBP"),
+    gradcam: bool = Query(True, description="Attach a Grad-CAM overlay (base64 PNG)"),
     db: Session = Depends(get_db),
 ) -> DiseasePredictResponse:
-    # Read image bytes safely
-    file_bytes = file.file.read()
+    limit = settings.MAX_UPLOAD_MB * 1024 * 1024
+    file_bytes = file.file.read(limit + 1)  # never read more than the limit + 1 byte
+    if len(file_bytes) > limit:
+        raise FileTooLargeException(max_mb=settings.MAX_UPLOAD_MB)
 
-    result = predict_plant_disease(
-        file_bytes=file_bytes,
-        return_gradcam=gradcam,
-        top_k=3,
-    )
+    result = predict_plant_disease(file_bytes=file_bytes, return_gradcam=gradcam, top_k=3)
 
-    # Persist record in database (EXCLUDING the large base64 Grad-CAM image payload)
-    registry = get_registry()
-    model_info = registry.get_model("disease_detection")
-    version = model_info.version if model_info else "1.0.0"
-
-    db_input = {
-        "filename": file.filename or "uploaded_image",
+    inputs = {
+        "filename": (file.filename or "upload")[:120],
         "content_type": file.content_type,
         "size_bytes": len(file_bytes),
-        "gradcam_requested": gradcam,
+        "gradcam": gradcam,
     }
-    db_output = {k: v for k, v in result.items() if k != "gradcam_base64"}
-
-    record = PredictionRecord(
-        model="disease_detection",
-        input_json=json.dumps(db_input),
-        output_json=json.dumps(db_output),
-        model_version=version,
-    )
-    db.add(record)
-    db.commit()
-
+    record_prediction(db, "disease_detection", inputs, {k: v for k, v in result.items() if k != "gradcam_base64"})
     return DiseasePredictResponse(**result)

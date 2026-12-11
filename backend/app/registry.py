@@ -1,207 +1,189 @@
-import os
-import sys
+"""Loads every model once at startup, warms it, and keeps the app alive if one fails.
+
+Prediction logic lives in ml/*/inference.py; this module only constructs those
+predictors and records whether each one is usable.
+"""
 import json
 import logging
+import os
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
+
 import numpy as np
 
-# Force CPU only and silence TensorFlow noisy logs
-os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
+from app.config import MODEL_KEYS, settings
+
+# TensorFlow: CPU only, quiet logs. Must be set before TensorFlow is imported.
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "-1")
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 logger = logging.getLogger("backend.registry")
 
+DISPLAY_NAMES = {
+    "crop_recommendation": "Crop Recommendation",
+    "fertilizer_recommendation": "Fertilizer Recommendation",
+    "yield_prediction": "Crop Yield Prediction",
+    "disease_detection": "Plant Disease Detection",
+}
+
+
+def _safe_error(exc: BaseException) -> str:
+    """Error text for /health without absolute local paths."""
+    msg = f"{type(exc).__name__}: {exc}"
+    root = str(settings.PROJECT_ROOT)
+    for variant in (root, root.replace("\\", "/")):
+        msg = msg.replace(variant + os.sep, "").replace(variant + "/", "").replace(variant, ".")
+    return msg[:300]
+
 
 class ModelInfo:
-    def __init__(self, key: str, name: str, artifact_path: Path):
+    def __init__(self, key: str, artifact_path: Path):
         self.key = key
-        self.name = name
         self.artifact_path = artifact_path
         self.is_loaded = False
         self.error: Optional[str] = None
         self.predictor: Any = None
         self.metadata: Dict[str, Any] = {}
-        self.version: str = "1.0.0"
-        self.run_mode: str = "full"
+        self.version: str = "unknown"
+        self.run_mode: str = "unknown"
+        self.algorithm: Optional[str] = None
         self.training_date: Optional[str] = None
-        self.load_metadata()
+        self.load_seconds: Optional[float] = None
+        self._load_metadata()
 
-    def load_metadata(self) -> None:
+    @property
+    def name(self) -> str:
+        base = DISPLAY_NAMES.get(self.key, self.key)
+        return f"{base} ({self.algorithm})" if self.algorithm else base
+
+    def _load_metadata(self) -> None:
         meta_file = self.artifact_path / "metadata.json"
-        if meta_file.exists():
-            try:
-                with open(meta_file, "r", encoding="utf-8") as f:
-                    self.metadata = json.load(f)
-                self.version = self.metadata.get("artifact_version", "1.0.0")
-                self.run_mode = self.metadata.get("run_mode", "full")
-                self.training_date = (
-                    self.metadata.get("timestamp_utc")
-                    or self.metadata.get("export_timestamp_utc")
-                    or self.metadata.get("training_date")
-                )
-            except Exception as e:
-                logger.warning("Could not read metadata for %s: %s", self.key, e)
+        if not meta_file.exists():
+            return
+        try:
+            with open(meta_file, "r", encoding="utf-8") as f:
+                self.metadata = json.load(f)
+        except (OSError, ValueError) as e:
+            logger.warning("Invalid metadata.json for %s: %s", self.key, e)
+            return
+        self.version = str(self.metadata.get("artifact_version", "unknown"))
+        self.run_mode = str(self.metadata.get("run_mode", "full"))
+        self.algorithm = self.metadata.get("model_name") or self.metadata.get("architecture")
+        self.training_date = (
+            self.metadata.get("timestamp_utc")
+            or self.metadata.get("export_timestamp_utc")
+            or self.metadata.get("training_date")
+        )
 
 
 class ModelRegistry:
-    """Central registry loading and caching ML models during application lifespan."""
+    """Holds one predictor per model for the lifetime of the app."""
 
-    def __init__(self, artifacts_dir: Path):
-        self.artifacts_dir = artifacts_dir
-        # Ensure project root and .venv site-packages are in sys.path
-        project_root = str(self.artifacts_dir.parent.resolve())
-        venv_site = str(self.artifacts_dir.parent / ".venv" / "Lib" / "site-packages")
-        for p in [project_root, venv_site]:
-            if p not in sys.path:
-                sys.path.insert(0, p)
+    def __init__(self) -> None:
         self.models: Dict[str, ModelInfo] = {
-            "crop_recommendation": ModelInfo(
-                "crop_recommendation",
-                "Crop Recommendation (GaussianNB)",
-                artifacts_dir / "crop_recommendation",
-            ),
-            "fertilizer_recommendation": ModelInfo(
-                "fertilizer_recommendation",
-                "Fertilizer Recommendation (RandomForest)",
-                artifacts_dir / "fertilizer_recommendation",
-            ),
-            "yield_prediction": ModelInfo(
-                "yield_prediction",
-                "Crop Yield Prediction (ExtraTrees Variant B)",
-                artifacts_dir / "yield_prediction",
-            ),
-            "disease_detection": ModelInfo(
-                "disease_detection",
-                "Plant Disease Detection (EfficientNetB0)",
-                artifacts_dir / "disease_detection",
-            ),
+            key: ModelInfo(key, settings.model_dir(key)) for key in MODEL_KEYS
         }
         self.yield_variant_a_predictor: Any = None
+        self.yield_variant_a_error: Optional[str] = None
+        # Keras models are not guaranteed to be safe for concurrent calls from
+        # FastAPI's worker threads; scikit-learn predict() is read-only.
+        self.disease_lock = threading.Lock()
 
     def load_all_models(self) -> None:
-        """Attempt to load and warm all models. Never crashes app if a model fails."""
-        # Ensure project root is in sys.path so ml.* can be imported cleanly
-        project_root = str(self.artifacts_dir.parent.resolve())
-        if project_root not in sys.path:
-            sys.path.insert(0, project_root)
-
-        self._load_crop_recommendation()
-        self._load_fertilizer_recommendation()
-        self._load_yield_prediction()
-        self._load_disease_detection()
-
-    def _load_crop_recommendation(self) -> None:
-        info = self.models["crop_recommendation"]
-        try:
-            from ml.crop_recommendation.inference import CropRecommendationPredictor
-            predictor = CropRecommendationPredictor(info.artifact_path, strict_range_check=False)
-            # Warm up with dummy prediction
-            dummy_input = {"N": 90.0, "P": 42.0, "K": 43.0, "temperature": 20.8, "humidity": 82.0, "ph": 6.5, "rainfall": 202.9}
-            predictor.predict_top_k(dummy_input, k=3)
-            info.predictor = predictor
-            info.is_loaded = True
-            logger.info("Successfully loaded and warmed %s", info.name)
-        except Exception as e:
-            info.is_loaded = False
-            info.error = str(e)
-            logger.warning("Failed to load %s: %s", info.name, e)
-
-    def _load_fertilizer_recommendation(self) -> None:
-        info = self.models["fertilizer_recommendation"]
-        try:
-            from ml.fertilizer_recommendation.inference import FertilizerPredictor
-            predictor = FertilizerPredictor(info.artifact_path, strict_range_check=False)
-            # Warm up with dummy prediction
-            predictor.predict_top_k(
-                temperature=26.0,
-                humidity=52.0,
-                moisture=38.0,
-                soil_type="Sandy",
-                crop_type="Maize",
-                nitrogen=37.0,
-                potassium=0.0,
-                phosphorous=0.0,
-                k=3,
-            )
-            info.predictor = predictor
-            info.is_loaded = True
-            logger.info("Successfully loaded and warmed %s", info.name)
-        except Exception as e:
-            info.is_loaded = False
-            info.error = str(e)
-            logger.warning("Failed to load %s: %s", info.name, e)
-
-    def _load_yield_prediction(self) -> None:
-        info = self.models["yield_prediction"]
-        try:
-            from ml.yield_prediction.inference import CropYieldPredictor
-            # Load main model (Variant B with country)
-            predictor = CropYieldPredictor(info.artifact_path, strict_range_check=False)
-            # Warm up
-            predictor.predict_yield(
-                crop="Maize",
-                year=2000,
-                rainfall_mm=1000.0,
-                pesticides_tonnes=100.0,
-                temperature_c=25.0,
-                area="India",
-            )
-            info.predictor = predictor
-            info.is_loaded = True
-
-            # Attempt to load Variant A (without country) as well
-            var_a_path = info.artifact_path / "variant_a"
-            if var_a_path.exists():
-                try:
-                    self.yield_variant_a_predictor = CropYieldPredictor(var_a_path, strict_range_check=False)
-                    self.yield_variant_a_predictor.predict_yield(
-                        crop="Maize",
-                        year=2000,
-                        rainfall_mm=1000.0,
-                        pesticides_tonnes=100.0,
-                        temperature_c=25.0,
-                    )
-                except Exception as var_a_err:
-                    logger.warning("Could not load Yield Variant A: %s", var_a_err)
-
-            logger.info("Successfully loaded and warmed %s", info.name)
-        except Exception as e:
-            info.is_loaded = False
-            info.error = str(e)
-            logger.warning("Failed to load %s: %s", info.name, e)
-
-    def _load_disease_detection(self) -> None:
-        info = self.models["disease_detection"]
-        try:
-            from ml.disease_detection.src.inference import PlantDiseasePredictor
-            predictor = PlantDiseasePredictor(info.artifact_path)
-            if predictor.model is not None:
-                # Warm up with dummy (224, 224, 3) image
-                dummy_img = np.zeros((224, 224, 3), dtype=np.uint8)
-                predictor.predict(dummy_img, top_k=3, return_gradcam=False)
-                info.predictor = predictor
+        for key, loader in (
+            ("crop_recommendation", self._load_crop),
+            ("fertilizer_recommendation", self._load_fertilizer),
+            ("yield_prediction", self._load_yield),
+            ("disease_detection", self._load_disease),
+        ):
+            info = self.models[key]
+            start = time.perf_counter()
+            try:
+                info.predictor = loader(info.artifact_path)
                 info.is_loaded = True
-                logger.info("Successfully loaded and warmed %s", info.name)
-            else:
+                info.error = None
+                logger.info("Loaded and warmed %s from %s", key, info.artifact_path)
+            except Exception as exc:  # one broken model must not stop the app
+                info.predictor = None
                 info.is_loaded = False
-                info.error = "TensorFlow model could not be initialized."
-        except Exception as e:
-            info.is_loaded = False
-            info.error = str(e)
-            logger.warning("Failed to load %s: %s", info.name, e)
+                info.error = _safe_error(exc)
+                logger.warning("Model %s unavailable: %s", key, info.error)
+            info.load_seconds = round(time.perf_counter() - start, 2)
 
-    def get_model(self, key: str) -> ModelInfo:
+    @staticmethod
+    def _load_crop(path: Path) -> Any:
+        from ml.crop_recommendation.inference import CropRecommendationPredictor
+
+        predictor = CropRecommendationPredictor(path, strict_range_check=True)
+        predictor.predict_top_k(
+            {"N": 90.0, "P": 42.0, "K": 43.0, "temperature": 20.9, "humidity": 82.0, "ph": 6.5, "rainfall": 202.9},
+            k=3,
+        )
+        return predictor
+
+    @staticmethod
+    def _load_fertilizer(path: Path) -> Any:
+        from ml.fertilizer_recommendation.inference import FertilizerPredictor
+
+        predictor = FertilizerPredictor(path, strict_range_check=True)
+        predictor.predict_top_k(
+            temperature=26.0, humidity=52.0, moisture=38.0,
+            soil_type=predictor.allowed_categories["soil_types"][0],
+            crop_type=predictor.allowed_categories["crop_types"][0],
+            nitrogen=37.0, potassium=0.0, phosphorous=0.0, k=3,
+        )
+        return predictor
+
+    def _load_yield(self, path: Path) -> Any:
+        from ml.yield_prediction.inference import CropYieldPredictor
+
+        predictor = CropYieldPredictor(path, strict_range_check=True)
+        crop = sorted(predictor.valid_crops)[0]
+        area = sorted(predictor.valid_areas)[0] if predictor.valid_areas else None
+        predictor.predict_yield(crop=crop, year=2000, rainfall_mm=1000.0,
+                                pesticides_tonnes=100.0, temperature_c=20.0, area=area)
+
+        # Variant A (no country) lives in variant_a/ and is used for unknown countries.
+        self.yield_variant_a_predictor = None
+        var_a_path = path / "variant_a"
+        try:
+            var_a = CropYieldPredictor(var_a_path, strict_range_check=True)
+            var_a.predict_yield(crop=crop, year=2000, rainfall_mm=1000.0,
+                                pesticides_tonnes=100.0, temperature_c=20.0)
+            self.yield_variant_a_predictor = var_a
+            self.yield_variant_a_error = None
+        except Exception as exc:
+            self.yield_variant_a_error = _safe_error(exc)
+            logger.warning("Yield variant A (no country) unavailable: %s", self.yield_variant_a_error)
+        return predictor
+
+    @staticmethod
+    def _load_disease(path: Path) -> Any:
+        if not (path / "disease_model.keras").exists():
+            # Avoid importing TensorFlow (slow, memory heavy) when there is no model.
+            raise FileNotFoundError(f"disease_model.keras not found in {path}")
+        from ml.disease_detection.src.inference import PlantDiseasePredictor
+
+        predictor = PlantDiseasePredictor(path)
+        if predictor.model is None:
+            raise RuntimeError("TensorFlow is not installed, so the Keras model cannot be loaded.")
+        predictor.predict(np.zeros((224, 224, 3), dtype=np.uint8), top_k=3, return_gradcam=False)
+        return predictor
+
+    def get_model(self, key: str) -> Optional[ModelInfo]:
         return self.models.get(key)
 
 
 _registry: Optional[ModelRegistry] = None
+_registry_lock = threading.Lock()
 
 
-def get_registry(artifacts_dir: Optional[Path] = None) -> ModelRegistry:
+def get_registry() -> ModelRegistry:
     global _registry
     if _registry is None:
-        from app.config import settings
-        _registry = ModelRegistry(artifacts_dir or settings.ARTIFACTS_DIR)
+        with _registry_lock:
+            if _registry is None:
+                _registry = ModelRegistry()
     return _registry

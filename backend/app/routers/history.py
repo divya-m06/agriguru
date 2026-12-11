@@ -1,5 +1,6 @@
 import json
-from typing import Optional
+from datetime import timezone
+from typing import Literal, Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
@@ -11,6 +12,15 @@ from app.errors import NotFoundException
 router = APIRouter(prefix="/history", tags=["Prediction History"])
 
 
+def _iso_utc(dt) -> str:
+    """SQLite drops tzinfo; values are stored in UTC, so label them as such."""
+    if dt is None:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
+
+
 @router.get(
     "",
     response_model=HistoryListResponse,
@@ -18,13 +28,15 @@ router = APIRouter(prefix="/history", tags=["Prediction History"])
     description="Retrieve paginated historical prediction records, ordered newest first with optional model filtering.",
 )
 def get_history(
-    model: Optional[str] = Query(None, description="Filter history by model identifier (e.g. crop_recommendation)"),
+    model: Optional[Literal["crop_recommendation", "fertilizer_recommendation", "yield_prediction", "disease_detection"]] = Query(
+        None, description="Filter by model key"
+    ),
     limit: int = Query(20, ge=1, le=100, description="Page limit"),
     offset: int = Query(0, ge=0, description="Offset index"),
     db: Session = Depends(get_db),
 ) -> HistoryListResponse:
     query = db.query(PredictionRecord)
-    if model and not hasattr(model, "default"):
+    if model:
         query = query.filter(PredictionRecord.model == model)
 
     total = query.count()
@@ -44,7 +56,7 @@ def get_history(
         items.append(
             HistoryItem(
                 id=r.id,
-                created_at=r.created_at.isoformat() if r.created_at else "",
+                created_at=_iso_utc(r.created_at),
                 model=r.model,
                 input=inp,
                 output=out,

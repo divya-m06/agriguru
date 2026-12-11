@@ -1,28 +1,31 @@
-from typing import Any, Dict, List
-from app.registry import get_registry
-from app.errors import ModelUnavailableException
+from typing import Any, Dict
+
+from app.errors import AppException
+from app.services.common import display_name, require_model
+from app.services.ranges import check_ranges
 
 
 def predict_crop_recommendation(features: Dict[str, float], k: int = 3) -> Dict[str, Any]:
-    """Execute crop recommendation prediction using loaded model."""
-    registry = get_registry()
-    model_info = registry.get_model("crop_recommendation")
-    if not model_info or not model_info.is_loaded or model_info.predictor is None:
-        raise ModelUnavailableException("crop_recommendation", model_info.error if model_info else "Not registered")
+    info = require_model("crop_recommendation")
+    check_ranges("crop_recommendation", features)
+    try:
+        ranked = info.predictor.predict_top_k(features, k=k)
+    except ValueError as ve:
+        raise AppException(code="validation_error", message=str(ve), status_code=422)
 
-    raw_results = model_info.predictor.predict_top_k(features, k=k)
-    # raw_results is List[Tuple[crop_name, probability]]
-    recommendations = []
-    for crop_name, prob in raw_results:
-        prob_float = float(prob)
-        recommendations.append({
-            "crop": crop_name,
-            "probability": round(prob_float, 4),
-            "percentage": f"{prob_float * 100:.1f}%",
-        })
-
+    recommendations = [
+        {
+            "crop": crop,
+            "display_name": display_name(crop),
+            "probability": round(float(prob), 4),
+            "percentage": f"{float(prob) * 100:.1f}%",
+        }
+        for crop, prob in ranked
+    ]
     return {
         "top_crop": recommendations[0]["crop"],
+        "top_crop_display_name": recommendations[0]["display_name"],
         "top_probability": recommendations[0]["probability"],
         "recommendations": recommendations,
+        "inputs": dict(features),
     }

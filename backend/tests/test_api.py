@@ -1,259 +1,340 @@
+"""API contract tests. Tests for a model whose artifact is missing are skipped with the reason."""
+import base64
 import io
+import json
+
 import pytest
 from PIL import Image
 
+from conftest import DATA_DIR, require_loaded
 
-def test_health_endpoint(client):
-    """GET /api/v1/health returns app and model statuses."""
-    response = client.get("/api/v1/health")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["status"] == "ok"
-    assert data["app"] == "ok"
-    assert "models" in data
-    assert "crop_recommendation" in data["models"]
-    assert "yield_prediction" in data["models"]
-    assert "fertilizer_recommendation" in data["models"]
-    assert "disease_detection" in data["models"]
-
-
-def test_models_endpoint(client):
-    """GET /api/v1/models returns catalog with metrics and plain-language limitations."""
-    response = client.get("/api/v1/models")
-    assert response.status_code == 200
-    data = response.json()
-    assert "models" in data
-    assert len(data["models"]) == 4
-    for model in data["models"]:
-        assert "key" in model
-        assert "name" in model
-        assert "version" in model
-        assert "limitations" in model
-        assert len(model["limitations"]) > 5
+CROP_ROW = {  # first row of Crop_recommendation.csv (label: rice)
+    "N": 90, "P": 42, "K": 43, "temperature": 20.87974371,
+    "humidity": 82.00274423, "ph": 6.502985292, "rainfall": 202.9355362,
+}
+FERT_ROW = {  # first row of Fertilizer Prediction.csv (label: Urea)
+    "temperature": 26, "humidity": 52, "moisture": 38, "soil_type": "Sandy",
+    "crop_type": "Maize", "nitrogen": 37, "potassium": 0, "phosphorous": 0,
+}
+YIELD_ROW = {  # first row of yield_df.csv (Albania, Maize, 1990)
+    "crop": "Maize", "year": 1990, "rainfall_mm": 1485.0,
+    "pesticides_tonnes": 121.0, "temperature_c": 16.37, "area": "Albania",
+}
 
 
-def test_meta_options_endpoint(client):
-    """GET /api/v1/meta/options returns form options, ranges and crop name mapping."""
-    response = client.get("/api/v1/meta/options")
-    assert response.status_code == 200
-    data = response.json()
-    assert "crop_recommendation" in data
-    assert "yield_prediction" in data
-    assert "fertilizer_recommendation" in data
-    assert "crop_names" in data
-    assert len(data["crop_names"]) > 0
+def assert_error(response, status: int, code: str):
+    assert response.status_code == status, response.text
+    body = response.json()
+    assert set(body) == {"error"}
+    assert set(body["error"]) == {"code", "message", "details"}
+    assert body["error"]["code"] == code
+    assert "Traceback" not in response.text
+    return body["error"]
 
 
-# --- CROP RECOMMENDATION ---
-
-def test_crop_predict_validation_error(client):
-    """POST /api/v1/predict/crop with out-of-range pH returns 422 with standard error shape."""
-    payload = {
-        "N": 90.0,
-        "P": 42.0,
-        "K": 43.0,
-        "temperature": 20.8,
-        "humidity": 82.0,
-        "ph": -2.0,  # Invalid: negative pH
-        "rainfall": 202.9,
-    }
-    response = client.post("/api/v1/predict/crop", json=payload)
-    assert response.status_code == 422
-    data = response.json()
-    assert "error" in data
-    assert data["error"]["code"] == "validation_error"
-    assert "message" in data["error"]
-
-
-def test_crop_predict_happy_path(client, registry):
-    """POST /api/v1/predict/crop with valid features returns top-3 recommendations."""
-    model_info = registry.get_model("crop_recommendation")
-    if not model_info or not model_info.is_loaded:
-        pytest.skip(f"Crop model not loaded: {model_info.error if model_info else 'Not found'}")
-
-    payload = {
-        "N": 90.0,
-        "P": 42.0,
-        "K": 43.0,
-        "temperature": 20.8,
-        "humidity": 82.0,
-        "ph": 6.5,
-        "rainfall": 202.9,
-    }
-    response = client.post("/api/v1/predict/crop", json=payload)
-    assert response.status_code == 200
-    data = response.json()
-    assert "top_crop" in data
-    assert "recommendations" in data
-    assert len(data["recommendations"]) == 3
-    assert data["recommendations"][0]["crop"] == data["top_crop"]
-
-
-# --- YIELD PREDICTION ---
-
-def test_yield_predict_validation_error(client):
-    """POST /api/v1/predict/yield with invalid crop returns 422."""
-    payload = {
-        "crop": "NonExistentCrop123",
-        "year": 2005,
-        "rainfall_mm": 1200.0,
-        "pesticides_tonnes": 500.0,
-        "temperature_c": 24.0,
-    }
-    response = client.post("/api/v1/predict/yield", json=payload)
-    # If model is loaded, it rejects with 422. If model not loaded, returns 503
-    assert response.status_code in [422, 503]
-    data = response.json()
-    assert "error" in data
-
-
-def test_yield_predict_happy_path(client, registry):
-    """POST /api/v1/predict/yield returns yield predictions and intervals."""
-    model_info = registry.get_model("yield_prediction")
-    if not model_info or not model_info.is_loaded:
-        pytest.skip(f"Yield model not loaded: {model_info.error if model_info else 'Not found'}")
-
-    payload = {
-        "crop": "Maize",
-        "year": 2005,
-        "rainfall_mm": 1100.0,
-        "pesticides_tonnes": 1200.0,
-        "temperature_c": 22.5,
-        "area": "India",
-    }
-    response = client.post("/api/v1/predict/yield", json=payload)
-    assert response.status_code == 200
-    data = response.json()
-    assert data["crop"] == "Maize"
-    assert data["yield_hg_ha"] > 0
-    assert data["yield_t_ha"] > 0
-    assert "variant_used" in data
-
-
-# --- FERTILIZER RECOMMENDATION ---
-
-def test_fertilizer_predict_validation_error(client):
-    """POST /api/v1/predict/fertilizer with unknown soil type returns 422."""
-    payload = {
-        "temperature": 26.0,
-        "humidity": 52.0,
-        "moisture": 38.0,
-        "soil_type": "MartianSoil",
-        "crop_type": "Maize",
-        "nitrogen": 37.0,
-        "potassium": 0.0,
-        "phosphorous": 0.0,
-    }
-    response = client.post("/api/v1/predict/fertilizer", json=payload)
-    assert response.status_code in [422, 503]
-    data = response.json()
-    assert "error" in data
-
-
-def test_fertilizer_predict_happy_path(client, registry):
-    """POST /api/v1/predict/fertilizer returns top-3 fertilizers."""
-    model_info = registry.get_model("fertilizer_recommendation")
-    if not model_info or not model_info.is_loaded:
-        pytest.skip(f"Fertilizer model not loaded: {model_info.error if model_info else 'Not found'}")
-
-    payload = {
-        "temperature": 26.0,
-        "humidity": 52.0,
-        "moisture": 38.0,
-        "soil_type": "Sandy",
-        "crop_type": "Maize",
-        "nitrogen": 37.0,
-        "potassium": 0.0,
-        "phosphorous": 0.0,
-    }
-    response = client.post("/api/v1/predict/fertilizer", json=payload)
-    assert response.status_code == 200
-    data = response.json()
-    assert "top_fertilizer" in data
-    assert len(data["recommendations"]) == 3
-
-
-# --- DISEASE DETECTION ---
-
-def test_disease_predict_invalid_media_type(client):
-    """POST /api/v1/predict/disease with text file renamed .jpg returns 415."""
-    fake_jpg = io.BytesIO(b"This is just plain text content masquerading as an image.")
-    files = {"file": ("leaf.jpg", fake_jpg, "image/jpeg")}
-    response = client.post("/api/v1/predict/disease", files=files)
-    assert response.status_code == 415
-    data = response.json()
-    assert "error" in data
-    assert data["error"]["code"] == "unsupported_media_type"
-
-
-def test_disease_predict_oversized_file(client):
-    """POST /api/v1/predict/disease with file > 8MB returns 413."""
-    oversized = io.BytesIO(b"0" * (9 * 1024 * 1024))  # 9MB
-    files = {"file": ("huge_leaf.jpg", oversized, "image/jpeg")}
-    response = client.post("/api/v1/predict/disease", files=files)
-    assert response.status_code == 413
-    data = response.json()
-    assert "error" in data
-    assert data["error"]["code"] == "file_too_large"
-
-
-def test_disease_predict_synthetic_image(client, registry):
-    """POST /api/v1/predict/disease with valid synthetic image tests Grad-CAM on and off."""
-    model_info = registry.get_model("disease_detection")
-    if not model_info or not model_info.is_loaded:
-        pytest.skip(f"Disease model not loaded: {model_info.error if model_info else 'Not found'}")
-
-    # Generate synthetic 224x224 RGB image
-    img = Image.new("RGB", (224, 224), color=(34, 139, 34))
+def jpeg_bytes(size=(320, 240), color=(40, 140, 60), fmt="JPEG") -> bytes:
     buf = io.BytesIO()
-    img.save(buf, format="JPEG")
-    img_bytes = buf.getvalue()
-
-    # 1. Grad-CAM enabled
-    files = {"file": ("leaf_test.jpg", io.BytesIO(img_bytes), "image/jpeg")}
-    res_with_cam = client.post("/api/v1/predict/disease?gradcam=true", files=files)
-    assert res_with_cam.status_code == 200
-    data_cam = res_with_cam.json()
-    assert "predicted_crop" in data_cam
-    assert "predicted_disease" in data_cam
-    assert "confidence" in data_cam
-    assert "uncertain" in data_cam
-    assert len(data_cam["top_predictions"]) == 3
-
-    # 2. Grad-CAM disabled
-    files_no_cam = {"file": ("leaf_test.jpg", io.BytesIO(img_bytes), "image/jpeg")}
-    res_no_cam = client.post("/api/v1/predict/disease?gradcam=false", files=files_no_cam)
-    assert res_no_cam.status_code == 200
-    data_no_cam = res_no_cam.json()
-    assert data_no_cam["gradcam_base64"] is None
+    Image.new("RGB", size, color).save(buf, format=fmt)
+    return buf.getvalue()
 
 
-# --- HISTORY ROUND TRIP ---
+# ---------------------------------------------------------------- health / meta
 
-def test_history_round_trip(client):
-    """GET and DELETE /api/v1/history round trip."""
-    # 1. Fetch initial history
-    res = client.get("/api/v1/history?limit=10&offset=0")
+def test_health_lists_all_models(client):
+    res = client.get("/api/v1/health")
     assert res.status_code == 200
     data = res.json()
-    assert "items" in data
-    assert "total" in data
+    assert data["app"] == "ok"
+    assert data["status"] in ("ok", "degraded")
+    assert set(data["models"]) == {"crop_recommendation", "fertilizer_recommendation",
+                                   "yield_prediction", "disease_detection"}
+    for status in data["models"].values():
+        assert status["loaded"] or status["error"]  # unavailable models say why
+        assert ":\\" not in (status["error"] or "")  # no absolute Windows paths leaked
 
-    # 2. If records exist, test deleting one
-    if data["items"]:
-        first_id = data["items"][0]["id"]
-        del_res = client.delete(f"/api/v1/history/{first_id}")
-        assert del_res.status_code == 200
-        del_data = del_res.json()
-        assert del_data["success"] is True
-        assert del_data["id"] == first_id
 
-        # Deleting again should return 404
-        del_404 = client.delete(f"/api/v1/history/{first_id}")
-        assert del_404.status_code == 404
-        assert del_404.json()["error"]["code"] == "not_found"
-    else:
-        # Test 404 for nonexistent ID
-        del_404 = client.delete("/api/v1/history/999999")
-        assert del_404.status_code == 404
-        assert del_404.json()["error"]["code"] == "not_found"
+def test_models_catalog(client):
+    res = client.get("/api/v1/models")
+    assert res.status_code == 200
+    models = res.json()["models"]
+    assert len(models) == 4
+    assert all(m["limitations"] for m in models)
+
+
+def test_meta_options_ranges_come_from_artifacts(client, registry):
+    require_loaded(registry, "crop_recommendation")
+    from app.config import settings
+    from app.services.ranges import allowed_bounds
+
+    data = client.get("/api/v1/meta/options").json()
+    raw = json.loads((settings.model_dir("crop_recommendation") / "input_ranges.json").read_text())
+    ph = data["crop_recommendation"]["allowed_ranges"]["ph"]
+    assert ph["training_min"] == raw["ph"]["min"] and ph["training_max"] == raw["ph"]["max"]
+    assert (ph["min"], ph["max"]) == allowed_bounds(raw["ph"]["min"], raw["ph"]["max"], 0.20, 0.0, 14.0)
+    assert data["crop_recommendation"]["allowed_ranges"]["humidity"]["max"] <= 100
+    assert data["crop_names"]["kidneybeans"] == "Kidney beans"
+
+
+def test_unknown_route_uses_error_shape(client):
+    assert_error(client.get("/api/v1/does-not-exist"), 404, "not_found")
+
+
+# ---------------------------------------------------------------- crop
+
+def test_crop_happy_path(client, registry):
+    require_loaded(registry, "crop_recommendation")
+    res = client.post("/api/v1/predict/crop", json=CROP_ROW)
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["top_crop"] == "rice"
+    assert len(data["recommendations"]) == 3
+    assert data["inputs"]["rainfall"] == 202.9355362  # exact value, no rounding
+    probs = [r["probability"] for r in data["recommendations"]]
+    assert probs == sorted(probs, reverse=True)
+
+
+@pytest.mark.parametrize("field,value", [("ph", 15), ("ph", -2), ("humidity", 120), ("N", -1), ("rainfall", 1e300)])
+def test_crop_out_of_range(client, registry, field, value):
+    require_loaded(registry, "crop_recommendation")
+    err = assert_error(client.post("/api/v1/predict/crop", json={**CROP_ROW, field: value}), 422, "validation_error")
+    assert "must be between" in err["message"]
+
+
+@pytest.mark.parametrize("payload", [
+    {k: v for k, v in CROP_ROW.items() if k != "ph"},  # missing
+    {**CROP_ROW, "ph": "6.5"},                          # string, not a number
+    {**CROP_ROW, "ph": None},                           # null / empty
+    {**CROP_ROW, "ph": True},                           # boolean
+    {**CROP_ROW, "Humidity ": 80},                      # misspelled extra field
+])
+def test_crop_schema_errors(client, payload):
+    assert_error(client.post("/api/v1/predict/crop", json=payload), 422, "validation_error")
+
+
+def test_crop_rejects_nan(client):
+    body = json.dumps(CROP_ROW).replace("6.502985292", "NaN")
+    res = client.post("/api/v1/predict/crop", content=body, headers={"Content-Type": "application/json"})
+    assert_error(res, 422, "validation_error")
+
+
+# ---------------------------------------------------------------- yield
+
+def test_yield_with_country(client, registry):
+    require_loaded(registry, "yield_prediction")
+    data = client.post("/api/v1/predict/yield", json=YIELD_ROW).json()
+    assert data["variant_used"] == "with_country"
+    assert data["area"] == "Albania"
+    assert data["yield_hg_ha"] > 0
+    assert abs(data["yield_t_ha"] * 10_000 - data["yield_hg_ha"]) < 1  # 1 t/ha = 10,000 hg/ha
+    lo, hi = data["prediction_interval_80_t_ha"]
+    assert lo <= hi
+    assert data["warnings"] == []
+
+
+def test_yield_unknown_country_falls_back(client, registry):
+    require_loaded(registry, "yield_prediction")
+    if not client.get("/api/v1/health").json()["models"]["yield_prediction"]["details"].get("no_country_variant_loaded"):
+        pytest.skip("variant_a/ (no-country model) not available")
+    data = client.post("/api/v1/predict/yield", json={**YIELD_ROW, "area": "Atlantis", "year": 2020}).json()
+    assert data["variant_used"] == "no_country"
+    assert data["area"] is None
+    assert any("Atlantis" in w for w in data["warnings"])
+    assert any("2020" in w for w in data["warnings"])  # outside 1990-2013
+
+    no_area = client.post("/api/v1/predict/yield", json={**YIELD_ROW, "area": None}).json()
+    assert no_area["variant_used"] == "no_country"
+
+
+@pytest.mark.parametrize("patch,status", [
+    ({"crop": "Bananas123"}, 422),
+    ({"year": 2005.5}, 422),
+    ({"year": 1800}, 422),
+    ({"rainfall_mm": -5}, 422),
+    ({"pesticides_tonnes": 1e12}, 422),
+])
+def test_yield_validation(client, registry, patch, status):
+    require_loaded(registry, "yield_prediction")
+    assert_error(client.post("/api/v1/predict/yield", json={**YIELD_ROW, **patch}), status, "validation_error")
+
+
+# ---------------------------------------------------------------- fertilizer
+
+def test_fertilizer_happy_path(client, registry):
+    require_loaded(registry, "fertilizer_recommendation")
+    res = client.post("/api/v1/predict/fertilizer", json={**FERT_ROW, "soil_type": " sandy "})
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["top_fertilizer"] == "Urea"
+    assert data["inputs"]["soil_type"] == "Sandy"  # canonical spelling sent to the model
+    assert len(data["recommendations"]) == 3
+
+
+@pytest.mark.parametrize("patch", [{"soil_type": "Martian"}, {"crop_type": "Banana"}, {"humidity": 101}, {"moisture": -1}])
+def test_fertilizer_validation(client, registry, patch):
+    require_loaded(registry, "fertilizer_recommendation")
+    assert_error(client.post("/api/v1/predict/fertilizer", json={**FERT_ROW, **patch}), 422, "validation_error")
+
+
+# ---------------------------------------------------------------- disease
+
+def test_disease_fake_image(client):
+    files = {"file": ("leaf.jpg", b"just text pretending to be a JPEG", "image/jpeg")}
+    assert_error(client.post("/api/v1/predict/disease", files=files), 415, "unsupported_media_type")
+
+
+def test_disease_wrong_real_format(client):
+    files = {"file": ("leaf.png", jpeg_bytes(fmt="BMP"), "image/png")}
+    assert_error(client.post("/api/v1/predict/disease", files=files), 415, "unsupported_media_type")
+
+
+def test_disease_oversized_file(client):
+    from app.config import settings
+    big = b"0" * (settings.MAX_UPLOAD_MB * 1024 * 1024 + 10)
+    files = {"file": ("huge.jpg", big, "image/jpeg")}
+    assert_error(client.post("/api/v1/predict/disease", files=files), 413, "file_too_large")
+
+
+def test_disease_valid_image_without_model_returns_503(client, registry):
+    if registry.get_model("disease_detection").is_loaded:
+        pytest.skip("disease model is loaded; covered by test_disease_real_model")
+    files = {"file": ("leaf.jpg", jpeg_bytes(), "image/jpeg")}
+    assert_error(client.post("/api/v1/predict/disease", files=files), 503, "model_unavailable")
+
+
+def test_disease_real_model(client, registry):
+    require_loaded(registry, "disease_detection")
+    files = {"file": ("leaf.jpg", jpeg_bytes(), "image/jpeg")}
+    data = client.post("/api/v1/predict/disease?gradcam=true", files=files).json()
+    assert len(data["top_predictions"]) == 3
+    assert data["uncertain"] == (data["confidence"] < data["uncertainty_threshold"])
+    overlay = Image.open(io.BytesIO(base64.b64decode(data["gradcam_base64"])))
+    assert overlay.format == "PNG"
+    files = {"file": ("leaf.jpg", jpeg_bytes(), "image/jpeg")}
+    assert client.post("/api/v1/predict/disease?gradcam=false", files=files).json()["gradcam_base64"] is None
+
+
+class _StubDiseasePredictor:
+    """Stands in for the Keras model so the API plumbing can be tested without the artifact."""
+
+    def __init__(self):
+        self.seen_size = None
+
+    def predict(self, image, top_k=3, return_gradcam=False):
+        self.seen_size = image.size
+        overlay = io.BytesIO()
+        Image.new("RGB", (224, 224), (255, 0, 0)).save(overlay, format="JPEG")
+        top = [
+            {"class_index": i, "class_label": f"Tomato___d{i}", "crop_name": "Tomato",
+             "disease_name": f"d{i}", "confidence": c}
+            for i, c in enumerate([0.41, 0.33, 0.26])
+        ]
+        return {
+            "predicted_crop": "Tomato", "predicted_disease": "d0", "predicted_class": "Tomato___d0",
+            "confidence": 0.41, "uncertain": True, "uncertainty_threshold": 0.65, "calibrated": True,
+            "top_predictions": top[:top_k],
+            "gradcam_base64": base64.b64encode(overlay.getvalue()).decode() if return_gradcam else None,
+        }
+
+
+def test_disease_pipeline_with_stub_model(client, registry, monkeypatch):
+    """EXIF rotation, uncertain flag and overlay aspect ratio, independent of the real model."""
+    info = registry.get_model("disease_detection")
+    stub = _StubDiseasePredictor()
+    monkeypatch.setattr(info, "predictor", stub)
+    monkeypatch.setattr(info, "is_loaded", True)
+
+    img = Image.new("RGB", (400, 200), (30, 120, 40))
+    exif = img.getexif()
+    exif[0x0112] = 6  # orientation: rotate 90° -> displayed as 200x400
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif)
+
+    res = client.post("/api/v1/predict/disease", files={"file": ("p.jpg", buf.getvalue(), "image/jpeg")})
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert stub.seen_size == (200, 400)          # EXIF orientation applied before inference
+    assert data["uncertain"] is True              # low confidence is flagged, never presented as certain
+    overlay = Image.open(io.BytesIO(base64.b64decode(data["gradcam_base64"])))
+    assert overlay.format == "PNG"
+    assert overlay.size[0] / overlay.size[1] == pytest.approx(0.5, rel=0.02)  # same aspect as the photo
+
+    history = client.get("/api/v1/history?model=disease_detection&limit=1").json()["items"][0]
+    assert "gradcam_base64" not in history["output"]  # images never stored
+
+
+# ---------------------------------------------------------------- history
+
+def test_history_round_trip(client, registry):
+    require_loaded(registry, "crop_recommendation")
+    assert client.post("/api/v1/predict/crop", json=CROP_ROW).status_code == 200
+
+    listing = client.get("/api/v1/history?model=crop_recommendation&limit=5").json()
+    item = listing["items"][0]
+    assert item["model"] == "crop_recommendation"
+    assert item["input"] == {k: float(v) for k, v in CROP_ROW.items()}
+    assert item["output"]["top_crop"] == "rice"
+    assert item["created_at"].endswith("+00:00")
+
+    deleted = client.delete(f"/api/v1/history/{item['id']}")
+    assert deleted.status_code == 200 and deleted.json()["id"] == item["id"]
+    assert_error(client.delete(f"/api/v1/history/{item['id']}"), 404, "not_found")
+
+
+def test_history_rejects_unknown_model_filter(client):
+    assert_error(client.get("/api/v1/history?model=nope"), 422, "validation_error")
+
+
+# ---------------------------------------------------------------- dataset smoke tests
+
+def test_crop_agrees_with_dataset_labels(client, registry):
+    require_loaded(registry, "crop_recommendation")
+    pd = pytest.importorskip("pandas")
+    path = DATA_DIR / "crop_recommendation" / "Crop_recommendation.csv"
+    if not path.exists():
+        pytest.skip(f"{path.name} not found in data/")
+    rows = pd.read_csv(path).iloc[::20]  # 110 rows covering all 22 crops
+    hits = 0
+    for _, r in rows.iterrows():
+        body = {k: float(r[k]) for k in CROP_ROW}
+        hits += client.post("/api/v1/predict/crop", json=body).json()["top_crop"] == r["label"]
+    assert hits / len(rows) >= 0.9
+
+
+def test_fertilizer_agrees_with_dataset_labels(client, registry):
+    require_loaded(registry, "fertilizer_recommendation")
+    pd = pytest.importorskip("pandas")
+    path = DATA_DIR / "fertilizer_recommendation" / "Fertilizer Prediction.csv"
+    if not path.exists():
+        pytest.skip(f"{path.name} not found in data/")
+    df = pd.read_csv(path)
+    df.columns = [c.strip() for c in df.columns]  # raw CSV has 'Temparature' and 'Humidity '
+    hits = 0
+    for _, r in df.iterrows():
+        body = {
+            "temperature": float(r["Temparature"]), "humidity": float(r["Humidity"]),
+            "moisture": float(r["Moisture"]), "soil_type": r["Soil Type"], "crop_type": r["Crop Type"],
+            "nitrogen": float(r["Nitrogen"]), "potassium": float(r["Potassium"]),
+            "phosphorous": float(r["Phosphorous"]),
+        }
+        hits += client.post("/api/v1/predict/fertilizer", json=body).json()["top_fertilizer"] == r["Fertilizer Name"]
+    assert hits / len(df) >= 0.9
+
+
+def test_yield_tracks_dataset_values(client, registry):
+    require_loaded(registry, "yield_prediction")
+    pd = pytest.importorskip("pandas")
+    path = DATA_DIR / "yield_prediction" / "yield_df.csv"
+    if not path.exists():
+        pytest.skip(f"{path.name} not found in data/")
+    rows = pd.read_csv(path)
+    rows = rows[rows["Year"] >= 2011].sample(60, random_state=0)  # held-out test years
+    pred, true = [], []
+    for _, r in rows.iterrows():
+        body = {"crop": r["Item"], "year": int(r["Year"]), "rainfall_mm": float(r["average_rain_fall_mm_per_year"]),
+                "pesticides_tonnes": float(r["pesticides_tonnes"]), "temperature_c": float(r["avg_temp"]),
+                "area": r["Area"]}
+        pred.append(client.post("/api/v1/predict/yield", json=body).json()["yield_hg_ha"])
+        true.append(float(r["hg/ha_yield"]))
+    mean = sum(true) / len(true)
+    r2 = 1 - sum((p - t) ** 2 for p, t in zip(pred, true)) / sum((t - mean) ** 2 for t in true)
+    assert r2 > 0.7

@@ -1,160 +1,130 @@
 import json
 from pathlib import Path
 from typing import Any, Dict, List
+
 from app.config import settings
 from app.registry import get_registry
+from app.services.common import crop_display_names, display_name
+from app.services.ranges import get_allowed_ranges
+
+
+def _read_json(path: Path, default: Any) -> Any:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
 
 
 def get_health_status() -> Dict[str, Any]:
-    """Compile health and readiness status for the app and all models."""
     registry = get_registry()
-    models_status = {}
+    models: Dict[str, Any] = {}
     for key, info in registry.models.items():
-        models_status[key] = {
+        details: Dict[str, Any] = {}
+        if key == "yield_prediction" and info.is_loaded:
+            details["no_country_variant_loaded"] = registry.yield_variant_a_predictor is not None
+            if registry.yield_variant_a_error:
+                details["no_country_variant_error"] = registry.yield_variant_a_error
+        models[key] = {
             "loaded": info.is_loaded,
             "version": info.version,
             "run_mode": info.run_mode,
             "error": info.error,
+            "load_seconds": info.load_seconds,
+            "details": details,
         }
+    all_ok = all(m["loaded"] for m in models.values())
+    return {"status": "ok" if all_ok else "degraded", "app": "ok", "models": models}
 
-    return {
-        "status": "ok",
-        "app": "ok",
-        "models": models_status,
-    }
+
+def _headline_metrics(meta: Dict[str, Any]) -> Dict[str, Any]:
+    for key in ("test_metrics", "nested_cv_metrics", "test_metrics_temporal"):
+        value = meta.get(key)
+        if isinstance(value, dict):
+            return {k: v for k, v in value.items() if isinstance(v, (int, float, str))}
+    return {}
 
 
 def get_models_catalog() -> Dict[str, List[Dict[str, Any]]]:
-    """Retrieve catalog of models with headline metrics and limitations read directly from metadata."""
     registry = get_registry()
-    models_list = []
-
+    out = []
     for key, info in registry.models.items():
         meta = info.metadata
-
-        # Extract headline metrics from metadata
-        headline_metrics = {}
-        if "test_metrics" in meta:
-            headline_metrics = meta["test_metrics"]
-        elif "nested_cv_metrics" in meta:
-            headline_metrics = meta["nested_cv_metrics"]
-        elif "test_metrics_temporal" in meta:
-            headline_metrics = meta["test_metrics_temporal"]
-
-        # Extract or construct plain language limitations text directly from metadata
+        characteristics = meta.get("dataset_characteristics")
         limitations = (
             meta.get("limitations")
-            or meta.get("selection_reason")
             or meta.get("split_description")
-            or meta.get("dataset_characteristics", {}).get("note")
-            or f"Model trained with {meta.get('model_name', 'supervised algorithm')} on benchmark agricultural data."
+            or (characteristics.get("note") if isinstance(characteristics, dict) else None)
+            or meta.get("selection_reason")
+            or ("Model artifact not found." if not meta else "No limitations recorded in metadata.json.")
         )
-
-        input_schema = {}
+        input_schema: Dict[str, Any] = {}
         if "feature_order" in meta:
             input_schema["feature_order"] = meta["feature_order"]
         if "input_dimensions" in meta:
             input_schema["input_dimensions"] = meta["input_dimensions"]
-
-        models_list.append({
+        out.append({
             "key": key,
             "name": info.name,
             "version": info.version,
+            "run_mode": info.run_mode,
+            "loaded": info.is_loaded,
             "training_date": info.training_date,
-            "headline_metrics": headline_metrics,
+            "headline_metrics": _headline_metrics(meta),
             "input_schema": input_schema,
             "limitations": str(limitations),
         })
-
-    return {"models": models_list}
+    return {"models": out}
 
 
 def get_form_options() -> Dict[str, Any]:
-    """Compile all validation ranges, categories, and crop name mappings required by forms."""
-    artifacts_dir = settings.ARTIFACTS_DIR
+    """Everything the forms need, read from the artifact folders (nothing hand-copied)."""
+    ranges = get_allowed_ranges()
 
-    # 1. Crop recommendation input ranges
-    crop_ranges = {}
-    crop_ranges_path = artifacts_dir / "crop_recommendation" / "input_ranges.json"
-    if crop_ranges_path.exists():
-        with open(crop_ranges_path, "r", encoding="utf-8") as f:
-            crop_ranges = json.load(f)
+    crop_dir = settings.model_dir("crop_recommendation")
+    crop_classes: List[str] = _read_json(crop_dir / "classes.json", [])
 
-    crop_classes = []
-    crop_classes_path = artifacts_dir / "crop_recommendation" / "classes.json"
-    if crop_classes_path.exists():
-        with open(crop_classes_path, "r", encoding="utf-8") as f:
-            crop_classes = json.load(f)
+    yield_dir = settings.model_dir("yield_prediction")
+    y_cats = _read_json(yield_dir / "valid_categories.json", {})
+    yield_ranges = ranges.get("yield_prediction", {})
+    year = yield_ranges.get("year", {})
 
-    # 2. Yield prediction categories and ranges
-    yield_crops = []
-    yield_areas = []
-    yield_cat_path = artifacts_dir / "yield_prediction" / "valid_categories.json"
-    if yield_cat_path.exists():
-        with open(yield_cat_path, "r", encoding="utf-8") as f:
-            y_cats = json.load(f)
-            yield_crops = y_cats.get("crops", [])
-            yield_areas = y_cats.get("areas", [])
+    fert_dir = settings.model_dir("fertilizer_recommendation")
+    f_cats = _read_json(fert_dir / "allowed_categories.json", {})
 
-    yield_ranges = {}
-    yield_ranges_path = artifacts_dir / "yield_prediction" / "input_ranges.json"
-    if yield_ranges_path.exists():
-        with open(yield_ranges_path, "r", encoding="utf-8") as f:
-            yield_ranges = json.load(f)
-
-    # 3. Fertilizer allowed categories and ranges
-    fert_soils = []
-    fert_crops = []
-    fert_cat_path = artifacts_dir / "fertilizer_recommendation" / "allowed_categories.json"
-    if fert_cat_path.exists():
-        with open(fert_cat_path, "r", encoding="utf-8") as f:
-            f_cats = json.load(f)
-            fert_soils = f_cats.get("soil_types", [])
-            fert_crops = f_cats.get("crop_types", [])
-
-    fert_ranges = {}
-    fert_ranges_path = artifacts_dir / "fertilizer_recommendation" / "numeric_ranges.json"
-    if fert_ranges_path.exists():
-        with open(fert_ranges_path, "r", encoding="utf-8") as f:
-            fert_ranges = json.load(f)
-
-    # 4. Crop name mapping: read from ml/common/crop_names.json if present, else build clean title mapping
-    crop_names_map = {}
-    crop_names_file = settings.PROJECT_ROOT / "ml" / "common" / "crop_names.json"
-    if crop_names_file.exists():
-        try:
-            with open(crop_names_file, "r", encoding="utf-8") as f:
-                crop_names_map = json.load(f)
-        except Exception:
-            pass
-
-    if not crop_names_map:
-        # Generate friendly human-readable titles for all crops in classes.json and valid_categories.json
-        for c in crop_classes:
-            crop_names_map[c] = c.replace("_", " ").title()
-        for c in yield_crops:
-            if c not in crop_names_map:
-                crop_names_map[c] = c
+    labels = set(crop_classes) | set(y_cats.get("crops", [])) | set(f_cats.get("crop_types", []))
+    names = {label: display_name(label) for label in sorted(labels)}
+    names.update({k: v for k, v in crop_display_names().items() if k in labels})
 
     return {
         "crop_recommendation": {
-            "input_ranges": crop_ranges,
+            "allowed_ranges": ranges.get("crop_recommendation", {}),
+            "input_ranges": _read_json(crop_dir / "input_ranges.json", {}),
             "classes": crop_classes,
         },
         "yield_prediction": {
-            "crops": sorted(yield_crops),
-            "areas": sorted(yield_areas),
-            "input_ranges": yield_ranges,
+            "crops": sorted(y_cats.get("crops", [])),
+            "areas": sorted(y_cats.get("areas", [])),
+            "allowed_ranges": yield_ranges,
+            "input_ranges": _read_json(yield_dir / "input_ranges.json", {}),
             "year_range": {
-                "min": int(yield_ranges.get("Year", {}).get("min", 1990)),
-                "max": int(yield_ranges.get("Year", {}).get("max", 2008)),
-                "training_max": 2013,
+                "min": year.get("min"),
+                "max": year.get("max"),
+                "training_min": year.get("training_min"),
+                "training_max": year.get("training_max"),
             },
         },
         "fertilizer_recommendation": {
-            "soil_types": sorted(fert_soils),
-            "crop_types": sorted(fert_crops),
-            "numeric_ranges": fert_ranges,
+            "soil_types": sorted(f_cats.get("soil_types", [])),
+            "crop_types": sorted(f_cats.get("crop_types", [])),
+            "classes": _read_json(fert_dir / "classes.json", []),
+            "allowed_ranges": ranges.get("fertilizer_recommendation", {}),
+            "numeric_ranges": _read_json(fert_dir / "numeric_ranges.json", {}),
         },
-        "crop_names": crop_names_map,
+        "disease_detection": {
+            "max_upload_mb": settings.MAX_UPLOAD_MB,
+            "accepted_formats": ["image/jpeg", "image/png", "image/webp"],
+            "num_classes": len(_read_json(settings.model_dir("disease_detection") / "class_names.json", [])),
+        },
+        "crop_names": names,
     }

@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger("backend.errors")
 
@@ -39,7 +39,7 @@ class FileTooLargeException(AppException):
         super().__init__(
             code="file_too_large",
             message=f"Uploaded file exceeds maximum allowed size of {max_mb} MB.",
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=413,
         )
 
 
@@ -94,12 +94,20 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         code="validation_error",
         message=message,
         details=details,
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=422,
     )
 
 
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    """Render framework HTTP errors (unknown route, wrong method, ...) in the unified shape."""
+    codes = {404: "not_found", 405: "method_not_allowed", 413: "file_too_large"}
+    code = codes.get(exc.status_code, f"http_{exc.status_code}")
+    message = exc.detail if isinstance(exc.detail, str) else "Request failed."
+    return format_error_response(code, message, [], status_code=exc.status_code)
+
+
 async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.exception("Unexpected 500 error on %s %s: %s", request.method, request.url.path, str(exc))
+    logger.exception("Unexpected 500 error on %s %s", request.method, request.url.path)
     return format_error_response(
         code="internal_server_error",
         message="An unexpected internal server error occurred.",

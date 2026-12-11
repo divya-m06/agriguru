@@ -1,11 +1,12 @@
 import sys
 from pathlib import Path
 
-# Ensure backend directory, project root, and .venv site-packages are in sys.path
+# Make `app` (backend/) and `ml` (repo root) importable however uvicorn is started.
+# Packages come from the interpreter that runs uvicorn (use .venv\Scripts\python.exe);
+# never splice another environment's site-packages into sys.path.
 backend_dir = Path(__file__).resolve().parent.parent
 repo_root = backend_dir.parent
-venv_site = repo_root / ".venv" / "Lib" / "site-packages"
-for p in [str(backend_dir), str(repo_root), str(venv_site)]:
+for p in (str(backend_dir), str(repo_root)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
@@ -15,6 +16,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.config import settings
@@ -22,6 +24,7 @@ from app.db import init_db
 from app.errors import (
     AppException,
     app_exception_handler,
+    http_exception_handler,
     validation_exception_handler,
     global_exception_handler,
 )
@@ -70,8 +73,11 @@ async def lifespan(app: FastAPI):
     init_db()
 
     logger.info("Loading and warming ML models via ModelRegistry...")
-    registry = get_registry(settings.ARTIFACTS_DIR)
+    registry = get_registry()
     registry.load_all_models()
+    for key, info in registry.models.items():
+        logger.info("  %-26s %s (%.2fs) %s", key, "ready" if info.is_loaded else "UNAVAILABLE",
+                    info.load_seconds or 0.0, info.error or "")
 
     yield
 
@@ -91,9 +97,9 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.CORS_ORIGINS,
-        allow_credentials=True,
+        allow_credentials=False,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["*"],
+        allow_headers=["Content-Type"],
     )
 
     # 2. Request Logging Middleware
@@ -102,6 +108,7 @@ def create_app() -> FastAPI:
     # 3. Custom Error Handlers (Unified JSON shape {"error": {"code": "...", "message": "...", "details": [...]}})
     app.add_exception_handler(AppException, app_exception_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(Exception, global_exception_handler)
 
     # 4. Include Routers under /api/v1

@@ -1,30 +1,29 @@
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
+
 from pydantic import BaseModel, Field
 
+from app.schemas.common import Number, StrictRequest
 
-class YieldPredictRequest(BaseModel):
-    crop: str = Field(..., description="Crop name (e.g. Maize, Potatoes, Wheat)", examples=["Maize"])
-    year: int = Field(..., ge=1950, le=2050, description="Harvest year", examples=[2010])
-    rainfall_mm: float = Field(..., ge=0.0, le=5000.0, description="Average annual rainfall in mm", examples=[1100.0])
-    pesticides_tonnes: float = Field(..., ge=0.0, le=500000.0, description="Pesticide usage in metric tonnes", examples=[1200.0])
-    temperature_c: float = Field(..., ge=-10.0, le=50.0, description="Average ambient temperature in Celsius", examples=[22.5])
-    area: Optional[str] = Field(None, description="Country / Area name (optional). If omitted or unknown, Variant A model without area is used.", examples=["India"])
+
+class YieldPredictRequest(StrictRequest):
+    crop: str = Field(..., min_length=1, max_length=60, description="One of /meta/options yield_prediction.crops", examples=["Maize"])
+    year: int = Field(..., strict=True, description="Harvest year (integer)", examples=[2005])
+    rainfall_mm: Number = Field(..., description="Average annual rainfall in mm per year", examples=[1485])
+    pesticides_tonnes: Number = Field(..., description="Pesticides used, in tonnes (national total)", examples=[121])
+    temperature_c: Number = Field(..., description="Average temperature in °C", examples=[16.37])
+    area: Optional[str] = Field(None, max_length=80, description="Country. Known country -> with-country model; empty or unknown -> no-country model", examples=["Albania"])
 
 
 class YieldPredictResponse(BaseModel):
-    crop: str = Field(..., description="Crop item evaluated", examples=["Maize"])
-    year: int = Field(..., description="Crop harvest season year", examples=[2010])
-    yield_hg_ha: float = Field(..., description="Predicted yield in hectograms per hectare (hg/ha)", examples=[42510.5])
-    yield_t_ha: float = Field(..., description="Predicted yield in metric tonnes per hectare (t/ha)", examples=[4.2511])
-    prediction_interval_80_hg_ha: Optional[Tuple[float, float]] = Field(
-        None, description="10th-90th percentile interval in hg/ha", examples=[(38200.0, 46900.0)]
-    )
-    prediction_interval_80_t_ha: Optional[Tuple[float, float]] = Field(
-        None, description="10th-90th percentile interval in t/ha", examples=[(3.82, 4.69)]
-    )
-    variant_used: str = Field(..., description="Model variant utilized (with_country or no_country)", examples=["with_country (Variant B)"])
-    warnings: List[str] = Field(default_factory=list, description="Agronomic or domain warnings (e.g. extrapolation or country fallback)")
-    note: str = Field(
-        default="Trained on national yearly FAO statistical datasets, representing national macro averages rather than micro field-level soil precision.",
-        description="Dataset limitation note"
-    )
+    crop: str
+    year: int
+    area: Optional[str] = Field(None, description="Country used by the model, or null when the no-country model was used")
+    yield_t_ha: float = Field(..., description="Predicted yield in tonnes per hectare")
+    yield_hg_ha: float = Field(..., description="Predicted yield in hectograms per hectare (1 t/ha = 10,000 hg/ha)")
+    prediction_interval_80_t_ha: Optional[Tuple[float, float]] = Field(None, description="10th-90th percentile interval in t/ha")
+    prediction_interval_80_hg_ha: Optional[Tuple[float, float]] = Field(None, description="10th-90th percentile interval in hg/ha")
+    variant_used: Literal["with_country", "no_country"]
+    variant_label: str = Field(..., examples=["With-country model (Variant B)"])
+    warnings: List[str] = Field(default_factory=list)
+    inputs: Dict[str, Any] = Field(..., description="The exact values the model received")
+    note: str
