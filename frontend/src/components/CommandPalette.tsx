@@ -35,13 +35,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
   const navigate = useNavigate();
 
   const { data: historyData } = useQuery({
-    queryKey: ["history", 10, 0],
-    queryFn: () => api.getHistory(undefined, 10, 0),
+    queryKey: ["history", "palette", 10],
+    queryFn: () => api.getHistory({ limit: 10 }),
     enabled: open,
   });
 
   const recentItems: PaletteItem[] = (historyData?.items || []).map((item) => {
-    let summary = item.model.replace("_", " ");
+    let summary = item.model.replace(/_/g, " ");
     if (item.model === "crop_recommendation" && item.output?.top_crop) {
       summary = `Crop: ${String(item.output.top_crop)}`;
     } else if (item.model === "disease_detection" && item.output?.predicted_disease) {
@@ -121,6 +121,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            aria-label="Search pages or recent predictions"
             placeholder="Search pages or recent predictions..."
             className="w-full bg-transparent text-sm text-text placeholder:text-muted focus:outline-none"
           />

@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Trash2, Search } from "lucide-react";
-import { api } from "../api/client";
-import { HistoryItem } from "../api/types";
+import { api, errorMessage } from "../api/client";
+import { HistoryItem, ModelKey } from "../api/types";
 import { PageHeader } from "../components/PageHeader";
 import { Chip } from "../components/Chip";
 import { Banner } from "../components/Banner";
@@ -32,10 +32,27 @@ const TOOL_CONFIG: Record<string, { label: string; dotColor: string; borderRule:
   },
 };
 
+/** One-line result summary for a history row. */
+function summarize(item: HistoryItem): string {
+  const out = item.output || {};
+  switch (item.model) {
+    case "crop_recommendation":
+      return String(out.top_crop_display_name ?? out.top_crop ?? "—");
+    case "yield_prediction":
+      return out.yield_t_ha !== undefined ? `${out.yield_t_ha} t/ha` : "—";
+    case "fertilizer_recommendation":
+      return String(out.top_fertilizer ?? "—");
+    case "disease_detection":
+      return out.uncertain ? `Uncertain (${String(out.predicted_disease ?? "")})` : String(out.predicted_disease ?? "—");
+    default:
+      return "—";
+  }
+}
+
 export const HistoryPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { showUndo } = useToast();
-  const [selectedTools, setSelectedTools] = useState<string[]>([]);
+  const [selectedTools, setSelectedTools] = useState<ModelKey[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [page, setPage] = useState(0);
   const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -49,17 +66,18 @@ export const HistoryPage: React.FC = () => {
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ["history", backendModelFilter, offset, limit],
-    queryFn: () => api.getHistory(backendModelFilter, limit, offset),
+    queryFn: () => api.getHistory({ model: backendModelFilter, limit, offset }),
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.deleteHistory(id),
-    onSuccess: () => {
+    onSettled: (_data, err, id) => {
+      if (err) setPendingDeleteIds((prev) => prev.filter((x) => x !== id)); // show the row again
       queryClient.invalidateQueries({ queryKey: ["history"] });
     },
   });
 
-  const toggleToolFilter = (key: string) => {
+  const toggleToolFilter = (key: ModelKey) => {
     setSelectedTools((prev) =>
       prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
     );
@@ -87,7 +105,7 @@ export const HistoryPage: React.FC = () => {
 
   // Client-side multi-select & search filter
   const items = rawItems.filter((item) => {
-    if (selectedTools.length > 1 && !selectedTools.includes(item.model)) return false;
+    if (selectedTools.length > 1 && !selectedTools.includes(item.model as ModelKey)) return false;
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     const str = `${item.model} ${JSON.stringify(item.input)} ${JSON.stringify(item.output)}`.toLowerCase();
@@ -117,8 +135,8 @@ export const HistoryPage: React.FC = () => {
               key={key}
               label={cfg.label}
               dotColor={cfg.dotColor}
-              active={selectedTools.includes(key)}
-              onClick={() => toggleToolFilter(key)}
+              active={selectedTools.includes(key as ModelKey)}
+              onClick={() => toggleToolFilter(key as ModelKey)}
             />
           ))}
         </div>
@@ -127,7 +145,8 @@ export const HistoryPage: React.FC = () => {
           <div className="relative flex-1 max-w-sm">
             <Search className="h-3.5 w-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
-              type="text"
+              type="search"
+              aria-label="Search history on this page"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search parameters or results..."
@@ -145,9 +164,13 @@ export const HistoryPage: React.FC = () => {
         <Banner
           type="error"
           title="Failed to Load History"
-          message={error instanceof Error ? error.message : "Unable to retrieve records."}
+          message={errorMessage(error)}
           className="mb-6"
         />
+      )}
+
+      {deleteMutation.isError && (
+        <Banner type="error" title="Delete failed" message={errorMessage(deleteMutation.error)} className="mb-6" />
       )}
 
       {/* History Table Container */}
@@ -165,12 +188,17 @@ export const HistoryPage: React.FC = () => {
               return (
                 <div key={item.id} className="transition-colors hover:bg-surface-2">
                   <div
-                    onClick={() => setExpandedId(isExpanded ? null : item.id)}
-                    className={`p-3.5 sm:px-4 flex items-center justify-between gap-3 cursor-pointer select-none ${
+                    className={`p-3.5 sm:px-4 flex items-center justify-between gap-3 select-none ${
                       cfg?.borderRule || ""
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedId(isExpanded ? null : item.id)}
+                      aria-expanded={isExpanded}
+                      aria-controls={`history-details-${item.id}`}
+                      className="flex flex-1 items-center gap-3 min-w-0 text-left rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
                       <span className="text-muted hover:text-text shrink-0">
                         {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                       </span>
@@ -183,7 +211,7 @@ export const HistoryPage: React.FC = () => {
                           <span className="text-xs font-semibold text-text">
                             {cfg?.label || item.model}
                           </span>
-                          <span className="text-[10px] text-muted px-1.5 py-0.2 rounded border border-border bg-surface-2">
+                          <span className="text-[10px] text-muted px-1.5 py-0.5 rounded border border-border bg-surface-2">
                             v{item.model_version}
                           </span>
                         </div>
@@ -191,16 +219,16 @@ export const HistoryPage: React.FC = () => {
                           className="text-[11px] text-muted block mt-0.5"
                           title={formatDateTime(item.created_at)}
                         >
-                          {formatRelativeTime(item.created_at)}
+                          {summarize(item)} · {formatRelativeTime(item.created_at)}
                         </span>
                       </div>
-                    </div>
+                    </button>
 
-                    <div className="flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center gap-3">
                       <button
                         type="button"
                         onClick={() => handleDeleteWithUndo(item)}
-                        aria-label="Delete entry"
+                        aria-label={`Delete ${cfg?.label || item.model} record #${item.id}`}
                         title="Delete with 5s undo"
                         className="p-1.5 rounded-md text-muted hover:text-error hover:bg-surface-2 transition-colors"
                       >
@@ -211,7 +239,7 @@ export const HistoryPage: React.FC = () => {
 
                   {/* Expanded JSON details with smooth appearance */}
                   {isExpanded && (
-                    <div className="bg-surface-2/70 border-t border-border p-4 text-xs font-mono space-y-3 animate-slide-up">
+                    <div id={`history-details-${item.id}`} className="bg-surface-2/70 border-t border-border p-4 text-xs font-mono space-y-3 animate-slide-up">
                       <div>
                         <span className="text-[11px] font-sans font-semibold text-muted block mb-1">
                           Input Parameters
@@ -231,7 +259,7 @@ export const HistoryPage: React.FC = () => {
                       </div>
 
                       <div className="text-[10px] text-muted font-sans pt-1">
-                        Recorded at {formatDateTime(item.created_at)} UTC • ID #{item.id}
+                        Recorded {formatDateTime(item.created_at)} (your local time) • ID #{item.id}
                       </div>
                     </div>
                   )}

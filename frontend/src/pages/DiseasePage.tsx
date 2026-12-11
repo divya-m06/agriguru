@@ -1,8 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, RotateCcw } from "lucide-react";
-import { api } from "../api/client";
-import { DiseasePredictResponse, ApiError } from "../api/types";
+import { Copy } from "lucide-react";
+import { api, errorMessage } from "../api/client";
+import { ApiError, DiseasePredictResponse } from "../api/types";
 import { PageHeader } from "../components/PageHeader";
 import { Dropzone } from "../components/Dropzone";
 import { Banner } from "../components/Banner";
@@ -11,68 +11,107 @@ import { Disclosure } from "../components/Disclosure";
 import { CompareSlider } from "../components/CompareSlider";
 import { ConfidenceRing } from "../components/ConfidenceRing";
 import { Skeleton } from "../components/Skeleton";
+import { ModelStatusBanner } from "../components/ModelStatus";
 import { useToast } from "../components/Toast";
+import { useModelStatus } from "../lib/useModelStatus";
+
+const DEFAULT_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 export const DiseasePage: React.FC = () => {
   const queryClient = useQueryClient();
   const { showSuccess } = useToast();
   const [file, setFile] = useState<File | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [gradcamEnabled, setGradcamEnabled] = useState(true);
   const [result, setResult] = useState<DiseasePredictResponse | null>(null);
 
+  const { data: options } = useQuery({ queryKey: ["metaOptions"], queryFn: api.getMetaOptions });
   const { data: modelsData } = useQuery({ queryKey: ["models"], queryFn: api.getModels });
+  const { loaded } = useModelStatus("disease_detection");
   const diseaseModel = modelsData?.models.find((m) => m.key === "disease_detection");
+  const maxMb = options?.disease_detection.max_upload_mb ?? 8;
+  const acceptedTypes = options?.disease_detection.accepted_formats ?? DEFAULT_TYPES;
 
-  const mutation = useMutation<DiseasePredictResponse, ApiError, void>({
-    mutationFn: () => {
-      if (!file) throw new Error("Please select a leaf photograph first.");
-      return api.predictDisease(file, gradcamEnabled);
-    },
+  // One object URL per selected file, revoked when the file changes or the page unmounts.
+  useEffect(() => {
+    if (!file) {
+      setPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  const mutation = useMutation<DiseasePredictResponse, ApiError, { file: File; gradcam: boolean }>({
+    mutationFn: ({ file: f, gradcam }) => api.predictDisease(f, gradcam),
+    onMutate: () => setResult(null),
     onSuccess: (data) => {
       setResult(data);
-      showSuccess(`Pathology diagnosed: ${data.predicted_crop} — ${data.predicted_disease}`);
+      showSuccess(data.uncertain ? "Analysis finished: uncertain result" : `Analysis finished: ${data.predicted_disease}`);
       queryClient.invalidateQueries({ queryKey: ["history"] });
     },
   });
 
+  const selectFile = (selected: File) => {
+    mutation.reset();
+    setResult(null);
+    if (!acceptedTypes.includes(selected.type)) {
+      setFile(null);
+      setFileError(`"${selected.name}" is not a JPEG, PNG or WEBP image.`);
+      return;
+    }
+    if (selected.size > maxMb * 1024 * 1024) {
+      setFile(null);
+      setFileError(`"${selected.name}" is ${(selected.size / 1048576).toFixed(1)} MB; the limit is ${maxMb} MB.`);
+      return;
+    }
+    setFileError(null);
+    setFile(selected);
+  };
+
+  const analyze = () => {
+    if (!file || mutation.isPending) return;
+    mutation.mutate({ file, gradcam: gradcamEnabled });
+  };
+
   const copyResult = () => {
     if (!result) return;
-    const text = `Disease Diagnosis: ${result.predicted_crop} — ${result.predicted_disease} (${(result.confidence * 100).toFixed(1)}% confidence)`;
-    navigator.clipboard.writeText(text);
-    showSuccess("Diagnosis copied to clipboard");
+    const text = result.uncertain
+      ? `Disease detection: uncertain (${(result.confidence * 100).toFixed(1)}%), possibly ${result.predicted_crop} — ${result.predicted_disease}`
+      : `Disease detection: ${result.predicted_crop} — ${result.predicted_disease} (${(result.confidence * 100).toFixed(1)}%)`;
+    navigator.clipboard.writeText(text).then(() => showSuccess("Result copied to clipboard")).catch(() => undefined);
   };
+
+  const threshold = result ? Math.round(result.uncertainty_threshold * 100) : 65;
 
   return (
     <div>
       <PageHeader
         title="Disease detection"
-        description="Diagnose 38 plant pathologies using deep learning computer vision, with calibrated uncertainty detection and Grad-CAM visual attention overlays."
+        description="Upload a photo of a single leaf. The model suggests the most likely diseases and shows which parts of the leaf it looked at (Grad-CAM)."
       />
 
-      {diseaseModel && <Disclosure model={diseaseModel} className="mb-6" />}
+      {diseaseModel && <Disclosure model={diseaseModel} className="mb-4" />}
+      <ModelStatusBanner modelKey="disease_detection" className="mb-4" />
 
+      {fileError && <Banner type="error" title="File not accepted" message={fileError} className="mb-4" />}
       {mutation.isError && (
-        <Banner
-          type="error"
-          title="Analysis Failed"
-          message={mutation.error?.error?.message || "An unexpected error occurred."}
-          className="mb-6"
-        />
+        <Banner type="error" title="Analysis failed" message={errorMessage(mutation.error)} className="mb-4" />
       )}
 
-      {/* Upload Dropzone */}
       <div className="space-y-4">
         <Dropzone
-          onFileSelect={(selected) => {
-            setFile(selected);
-            setResult(null);
-          }}
+          onFileSelect={selectFile}
           selectedFile={file}
+          previewUrl={previewUrl}
           onRemove={() => {
             setFile(null);
             setResult(null);
+            mutation.reset();
           }}
-          maxMb={8}
+          maxMb={maxMb}
           disabled={mutation.isPending}
         />
 
@@ -85,19 +124,19 @@ export const DiseasePage: React.FC = () => {
                 onChange={(e) => setGradcamEnabled(e.target.checked)}
                 className="rounded border-border text-accent focus:ring-accent h-4 w-4 bg-surface"
               />
-              <span>Generate Grad-CAM visual attention overlay</span>
+              <span>Show Grad-CAM attention overlay</span>
             </label>
-
             <button
               type="button"
-              onClick={() => mutation.mutate()}
-              disabled={mutation.isPending}
-              className="h-9 px-5 rounded-md bg-accent text-on-accent font-semibold text-xs hover:bg-accent-strong transition-colors flex items-center justify-center gap-2 focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50 min-h-[40px] sm:min-h-[36px] w-full sm:w-auto shadow-sm"
+              onClick={analyze}
+              disabled={mutation.isPending || loaded === false}
+              aria-busy={mutation.isPending}
+              className="h-10 sm:h-9 px-5 rounded-md bg-accent text-on-accent font-semibold text-xs hover:bg-accent-strong transition-colors flex items-center justify-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 disabled:cursor-not-allowed w-full sm:w-auto shadow-sm"
             >
               {mutation.isPending ? (
                 <>
-                  <span className="h-3 w-3 border-2 border-on-accent/30 border-t-on-accent rounded-full animate-spin" />
-                  <span>Analyzing pathology...</span>
+                  <span className="h-3 w-3 border-2 border-on-accent/30 border-t-on-accent rounded-full animate-spin" aria-hidden="true" />
+                  <span>Analyzing…</span>
                 </>
               ) : (
                 "Analyze leaf"
@@ -107,46 +146,44 @@ export const DiseasePage: React.FC = () => {
         )}
       </div>
 
-      {/* Loading Skeleton */}
       {mutation.isPending && (
-        <div className="mt-8 space-y-4">
+        <div className="mt-8 space-y-4" aria-hidden="true">
           <Skeleton className="h-28 w-full" />
           <Skeleton className="h-64 w-full" />
         </div>
       )}
 
-      {/* Results Section */}
       <section aria-live="polite" className="mt-8">
         {result && !mutation.isPending && (
           <div className="rounded-card border border-border bg-surface p-5 animate-slide-up shadow-sm space-y-6">
-            {/* Uncertainty Warning */}
             {result.uncertain && (
               <Banner
                 type="warning"
-                title="Low Confidence / Uncertain Result"
-                message="The model is unsure about this classification (calibrated confidence below 65%). For higher accuracy, ensure a clear close-up photograph of a single leaf under uniform natural lighting."
+                title="Uncertain result — do not rely on it"
+                message={`The model's confidence (${(result.confidence * 100).toFixed(1)}%) is below ${threshold}%. Retake a sharp, close photo of one leaf in even daylight, or ask an expert.`}
               />
             )}
 
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border pb-4">
               <div>
-                <span className="text-xs text-muted block mb-1 font-medium">Pathology Diagnosis</span>
+                <span className="text-xs text-muted block mb-1 font-medium">
+                  {result.uncertain ? "Uncertain — possibly" : "Most likely"}
+                </span>
                 <div className="flex items-baseline gap-2 flex-wrap">
-                  <span className="text-2xl sm:text-3xl font-semibold text-text">
+                  <span className={result.uncertain ? "text-xl sm:text-2xl font-semibold text-muted" : "text-2xl sm:text-3xl font-semibold text-text"}>
                     {result.predicted_crop}
                   </span>
-                  <span className="text-xl sm:text-2xl text-muted font-normal">
-                    — {result.predicted_disease}
-                  </span>
+                  <span className="text-lg sm:text-xl text-muted font-normal">— {result.predicted_disease}</span>
                 </div>
               </div>
-
-              <ConfidenceRing percentage={result.confidence * 100} label="Diagnosis Confidence" />
+              <ConfidenceRing
+                percentage={result.confidence * 100}
+                label={result.calibrated ? "Calibrated confidence" : "Confidence"}
+              />
             </div>
 
-            {/* Top 3 Ranked */}
             <div>
-              <div className="text-xs text-muted font-medium mb-3">Top 3 Candidate Pathologies</div>
+              <div className="text-xs text-muted font-medium mb-3">Top 3 candidates</div>
               <ResultBars
                 items={result.top_predictions.map((p) => ({
                   label: `${p.crop_name} — ${p.disease_name}`,
@@ -156,39 +193,26 @@ export const DiseasePage: React.FC = () => {
               />
             </div>
 
-            {/* Grad-CAM Compare Slider */}
-            {result.gradcam_base64 && file && (
+            {result.gradcam_base64 && previewUrl && (
               <div className="border-t border-border pt-5">
-                <span className="text-xs font-semibold text-text block mb-3">
-                  Grad-CAM Visual Attention Explanation
-                </span>
-                <CompareSlider
-                  originalSrc={URL.createObjectURL(file)}
-                  overlaySrc={`data:image/png;base64,${result.gradcam_base64}`}
-                />
+                <span className="text-xs font-semibold text-text block mb-1">Grad-CAM: where the model looked</span>
+                <p className="text-[11px] text-muted mb-3">
+                  Red areas influenced the top prediction most. The opacity control only changes the display, not the prediction.
+                </p>
+                <CompareSlider originalSrc={previewUrl} overlaySrc={`data:image/png;base64,${result.gradcam_base64}`} />
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-4 border-t border-border text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-border">
               <span className="text-[11px] text-muted">{result.note}</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={copyResult}
-                  className="h-8 px-3 rounded-md border border-border bg-surface-2 text-xs font-medium text-muted hover:text-text flex items-center gap-1.5 transition-colors"
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy
-                </button>
-                <button
-                  type="button"
-                  onClick={() => mutation.mutate()}
-                  className="h-8 px-3 rounded-md border border-border bg-surface-2 text-xs font-medium text-muted hover:text-text flex items-center gap-1.5 transition-colors"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Run again
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={copyResult}
+                className="h-8 px-3 rounded-md border border-border bg-surface-2 text-xs font-medium text-muted hover:text-text flex items-center gap-1.5 transition-colors shrink-0 self-end sm:self-auto"
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                Copy
+              </button>
             </div>
           </div>
         )}

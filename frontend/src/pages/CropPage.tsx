@@ -1,246 +1,170 @@
 import React, { useState } from "react";
-import { useForm, Controller } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import * as z from "zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, RotateCcw } from "lucide-react";
-import { api } from "../api/client";
-import { CropPredictRequest, CropPredictResponse, ApiError } from "../api/types";
+import { Copy } from "lucide-react";
+import { api, errorMessage } from "../api/client";
+import { ApiError, CropPredictRequest, CropPredictResponse } from "../api/types";
 import { PageHeader } from "../components/PageHeader";
-import { Slider } from "../components/Slider";
 import { Banner } from "../components/Banner";
 import { ResultBars } from "../components/ResultBars";
 import { Disclosure } from "../components/Disclosure";
 import { ConfidenceRing } from "../components/ConfidenceRing";
+import { NumericField } from "../components/NumericField";
+import { InputsUsed } from "../components/InputsUsed";
+import { FormToolbar, ModelStatusBanner, SubmitButton } from "../components/ModelStatus";
 import { useToast } from "../components/Toast";
+import { FieldDefs, useNumericForm } from "../lib/useNumericForm";
+import { useModelStatus } from "../lib/useModelStatus";
 
-const cropSchema = z.object({
-  N: z.number().min(0, "Must be ≥ 0").max(200, "Must be ≤ 200"),
-  P: z.number().min(0, "Must be ≥ 0").max(200, "Must be ≤ 200"),
-  K: z.number().min(0, "Must be ≥ 0").max(250, "Must be ≤ 250"),
-  temperature: z.number().min(0, "Must be ≥ 0").max(55, "Must be ≤ 55"),
-  humidity: z.number().min(0, "Must be ≥ 0").max(100, "Must be ≤ 100"),
-  ph: z.number().min(1, "Must be ≥ 1").max(14, "Must be ≤ 14"),
-  rainfall: z.number().min(0, "Must be ≥ 0").max(500, "Must be ≤ 500"),
-});
+type CropField = keyof CropPredictRequest;
 
-type CropFormData = z.infer<typeof cropSchema>;
-
-const DEFAULT_VALUES: CropFormData = {
-  N: 90,
-  P: 42,
-  K: 43,
-  temperature: 20.8,
-  humidity: 82.0,
-  ph: 6.5,
-  rainfall: 202.9,
+const FIELDS: FieldDefs<CropField> = {
+  N: { label: "Nitrogen (N)" },
+  P: { label: "Phosphorus (P)" },
+  K: { label: "Potassium (K)" },
+  temperature: { label: "Temperature", unit: "°C" },
+  humidity: { label: "Relative humidity", unit: "%" },
+  ph: { label: "Soil pH" },
+  rainfall: { label: "Rainfall", unit: "mm" },
 };
+
+// First row of Crop_recommendation.csv (labelled "rice").
+const EXAMPLE: Record<CropField, string> = {
+  N: "90", P: "42", K: "43", temperature: "20.87974371",
+  humidity: "82.00274423", ph: "6.502985292", rainfall: "202.9355362",
+};
+
+interface Submission {
+  result: CropPredictResponse;
+  texts: Record<CropField, string>;
+}
 
 export const CropPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { showSuccess } = useToast();
-  const [result, setResult] = useState<CropPredictResponse | null>(null);
+  const [submission, setSubmission] = useState<Submission | null>(null);
 
   const { data: options } = useQuery({ queryKey: ["metaOptions"], queryFn: api.getMetaOptions });
   const { data: modelsData } = useQuery({ queryKey: ["models"], queryFn: api.getModels });
-
+  const { loaded } = useModelStatus("crop_recommendation");
   const cropModel = modelsData?.models.find((m) => m.key === "crop_recommendation");
-  const cropNames = options?.crop_names || {};
+  const ranges = options?.crop_recommendation.allowed_ranges;
 
-  const { control, handleSubmit, reset, setValue, formState: { errors } } = useForm<CropFormData>({
-    resolver: zodResolver(cropSchema),
-    defaultValues: DEFAULT_VALUES,
-  });
+  const form = useNumericForm(FIELDS, ranges);
 
-  const mutation = useMutation<CropPredictResponse, ApiError, CropPredictRequest>({
-    mutationFn: api.predictCrop,
-    onSuccess: (data) => {
-      setResult(data);
-      showSuccess(`Recommended crop: ${cropNames[data.top_crop] || data.top_crop}`);
+  const mutation = useMutation<CropPredictResponse, ApiError, { payload: CropPredictRequest; texts: Record<CropField, string> }>({
+    mutationFn: ({ payload }) => api.predictCrop(payload),
+    onMutate: () => setSubmission(null),
+    onSuccess: (result, { texts }) => {
+      setSubmission({ result, texts });
+      showSuccess(`Recommended crop: ${result.top_crop_display_name}`);
       queryClient.invalidateQueries({ queryKey: ["history"] });
     },
   });
 
-  const fillExample = () => {
-    setValue("N", 90);
-    setValue("P", 42);
-    setValue("K", 43);
-    setValue("temperature", 20.8);
-    setValue("humidity", 82.0);
-    setValue("ph", 6.5);
-    setValue("rainfall", 202.9);
+  const onSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (mutation.isPending) return;
+    const submitted = form.validateAll();
+    if (!submitted) return;
+    mutation.mutate({ payload: submitted.numbers, texts: submitted.texts });
+  };
+
+  const onReset = () => {
+    form.reset();
+    mutation.reset();
+    setSubmission(null);
   };
 
   const copyResult = () => {
-    if (!result) return;
-    const cropName = cropNames[result.top_crop] || result.top_crop;
-    const text = `Crop Recommendation: ${cropName} (${(result.top_probability * 100).toFixed(1)}% confidence)`;
-    navigator.clipboard.writeText(text);
-    showSuccess("Prediction copied to clipboard");
+    if (!submission) return;
+    const { result } = submission;
+    navigator.clipboard
+      .writeText(`Crop recommendation: ${result.top_crop_display_name} (${(result.top_probability * 100).toFixed(1)}%)`)
+      .then(() => showSuccess("Result copied to clipboard"))
+      .catch(() => undefined);
   };
 
   return (
     <div>
       <PageHeader
         title="Crop recommendation"
-        description="Recommend optimal agricultural crops from soil nutrient ratios, temperature, humidity, pH, and precipitation."
+        description="Type the soil nutrients and climate values. The model ranks the crops that best fit these exact values."
       />
 
-      {cropModel && <Disclosure model={cropModel} className="mb-6" />}
+      {cropModel && <Disclosure model={cropModel} className="mb-4" />}
+      <ModelStatusBanner modelKey="crop_recommendation" className="mb-4" />
 
       {mutation.isError && (
-        <Banner
-          type="error"
-          title="Prediction Failed"
-          message={mutation.error?.error?.message || "An unexpected error occurred."}
-          className="mb-6"
-        />
+        <Banner type="error" title="Prediction failed" message={errorMessage(mutation.error)} className="mb-4" />
       )}
 
-      {/* Form with Sliders */}
-      <form onSubmit={handleSubmit((v) => mutation.mutate(v))} className="space-y-5">
-        <div className="flex items-center justify-between pb-1 border-b border-border/60">
-          <span className="text-xs font-semibold text-muted uppercase tracking-wider">
-            Soil & Climate Parameters
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={fillExample}
-              className="text-xs text-accent hover:text-accent-strong font-medium transition-colors"
-            >
-              Fill example
-            </button>
-            <span className="text-border">•</span>
-            <button
-              type="button"
-              onClick={() => reset(DEFAULT_VALUES)}
-              className="text-xs text-muted hover:text-text transition-colors"
-            >
-              Reset
-            </button>
-          </div>
-        </div>
+      <form onSubmit={onSubmit} noValidate className="space-y-5">
+        <FormToolbar title="Soil and climate" onExample={() => form.fill(EXAMPLE)} onReset={onReset} />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <Controller
-            name="N"
-            control={control}
-            render={({ field }) => (
-              <Slider label="Nitrogen (N)" value={field.value} onChange={field.onChange} min={0} max={140} unit="ratio" error={errors.N?.message} required />
-            )}
-          />
-          <Controller
-            name="P"
-            control={control}
-            render={({ field }) => (
-              <Slider label="Phosphorus (P)" value={field.value} onChange={field.onChange} min={5} max={145} unit="ratio" error={errors.P?.message} required />
-            )}
-          />
-          <Controller
-            name="K"
-            control={control}
-            render={({ field }) => (
-              <Slider label="Potassium (K)" value={field.value} onChange={field.onChange} min={5} max={205} unit="ratio" error={errors.K?.message} required />
-            )}
-          />
-          <Controller
-            name="temperature"
-            control={control}
-            render={({ field }) => (
-              <Slider label="Temperature" value={field.value} onChange={field.onChange} min={8} max={45} step={0.1} unit="°C" error={errors.temperature?.message} required />
-            )}
-          />
-          <Controller
-            name="humidity"
-            control={control}
-            render={({ field }) => (
-              <Slider label="Relative Humidity" value={field.value} onChange={field.onChange} min={14} max={100} unit="%" error={errors.humidity?.message} required />
-            )}
-          />
-          <Controller
-            name="ph"
-            control={control}
-            render={({ field }) => (
-              <Slider label="Soil pH" value={field.value} onChange={field.onChange} min={3.5} max={9.9} step={0.1} unit="pH" error={errors.ph?.message} required />
-            )}
-          />
-          <div className="sm:col-span-2">
-            <Controller
-              name="rainfall"
-              control={control}
-              render={({ field }) => (
-                <Slider label="Rainfall" value={field.value} onChange={field.onChange} min={20} max={300} step={0.1} unit="mm" error={errors.rainfall?.message} required />
-              )}
+          {(Object.keys(FIELDS) as CropField[]).map((key) => (
+            <NumericField
+              key={key}
+              id={`crop-${key}`}
+              label={FIELDS[key].label}
+              unit={FIELDS[key].unit}
+              range={ranges?.[key]}
+              value={form.values[key]}
+              error={form.errors[key]}
+              onChange={(raw) => form.setValue(key, raw)}
+              onBlur={() => form.blur(key)}
             />
-          </div>
+          ))}
         </div>
 
-        <div className="pt-2">
-          <button
-            type="submit"
-            disabled={mutation.isPending}
-            className="h-9 px-5 rounded-md bg-accent text-on-accent font-semibold text-xs hover:bg-accent-strong transition-colors flex items-center justify-center gap-2 focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50 min-h-[40px] sm:min-h-[36px] w-full sm:w-auto shadow-sm"
-          >
-            {mutation.isPending ? (
-              <>
-                <span className="h-3 w-3 border-2 border-on-accent/30 border-t-on-accent rounded-full animate-spin" />
-                <span>Evaluating...</span>
-              </>
-            ) : (
-              "Predict recommended crop"
-            )}
-          </button>
-        </div>
+        <SubmitButton
+          pending={mutation.isPending}
+          disabled={loaded === false}
+          label="Predict recommended crop"
+          pendingLabel="Predicting…"
+        />
       </form>
 
-      {/* Results Section */}
       <section aria-live="polite" className="mt-8">
-        {result && (
-          <div className="rounded-card border border-border bg-surface p-5 animate-slide-up shadow-sm">
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border pb-4 mb-5">
+        {submission && (
+          <div className="rounded-card border border-border bg-surface p-5 animate-slide-up shadow-sm space-y-5">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border pb-4">
               <div>
-                <span className="text-xs text-muted block mb-1 font-medium">Top Recommendation</span>
-                <div className="flex items-center gap-3">
-                  <span className="text-2xl sm:text-3xl font-semibold text-text capitalize">
-                    {cropNames[result.top_crop] || result.top_crop}
-                  </span>
-                  <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent-deep text-accent border border-accent/30">
-                    Optimal Fit
-                  </span>
-                </div>
+                <span className="text-xs text-muted block mb-1 font-medium">Top recommendation</span>
+                <span className="text-2xl sm:text-3xl font-semibold text-text">
+                  {submission.result.top_crop_display_name}
+                </span>
               </div>
-
-              <ConfidenceRing percentage={result.top_probability * 100} label="Model Confidence" />
+              <ConfidenceRing percentage={submission.result.top_probability * 100} label="Model probability" />
             </div>
 
-            <div className="mb-5">
-              <div className="text-xs text-muted font-medium mb-3">Top 3 Probability Distribution</div>
+            <div>
+              <div className="text-xs text-muted font-medium mb-3">Top 3 crops</div>
               <ResultBars
-                items={result.recommendations.map((item) => ({
-                  label: cropNames[item.crop] || item.crop,
+                items={submission.result.recommendations.map((item) => ({
+                  label: item.display_name,
                   probability: item.probability,
                   percentage: item.percentage,
                 }))}
               />
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-border">
+            <InputsUsed
+              items={(Object.keys(FIELDS) as CropField[]).map((key) => ({
+                label: FIELDS[key].label,
+                value: submission.texts[key],
+                unit: FIELDS[key].unit,
+              }))}
+            />
+
+            <div className="flex justify-end pt-3 border-t border-border">
               <button
                 type="button"
                 onClick={copyResult}
                 className="h-8 px-3 rounded-md border border-border bg-surface-2 text-xs font-medium text-muted hover:text-text flex items-center gap-1.5 transition-colors"
               >
-                <Copy className="h-3.5 w-3.5" />
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 Copy result
-              </button>
-              <button
-                type="button"
-                onClick={() => mutation.mutate(DEFAULT_VALUES)}
-                className="h-8 px-3 rounded-md border border-border bg-surface-2 text-xs font-medium text-muted hover:text-text flex items-center gap-1.5 transition-colors"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Run again
               </button>
             </div>
           </div>

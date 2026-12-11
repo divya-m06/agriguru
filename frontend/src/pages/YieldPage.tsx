@@ -1,277 +1,256 @@
 import React, { useState } from "react";
-import { useForm, Controller } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import * as z from "zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, RotateCcw } from "lucide-react";
-import { api } from "../api/client";
-import { YieldPredictRequest, YieldPredictResponse, ApiError } from "../api/types";
+import { Copy } from "lucide-react";
+import { api, errorMessage } from "../api/client";
+import { ApiError, YieldPredictRequest, YieldPredictResponse } from "../api/types";
 import { PageHeader } from "../components/PageHeader";
-import { Slider } from "../components/Slider";
 import { Select } from "../components/Select";
 import { Combobox } from "../components/Combobox";
 import { Banner } from "../components/Banner";
 import { Disclosure } from "../components/Disclosure";
 import { PercentileRangeBar } from "../components/PercentileRangeBar";
-import { useCountUp } from "../lib/useCountUp";
+import { NumericField } from "../components/NumericField";
+import { InputsUsed } from "../components/InputsUsed";
+import { FormToolbar, ModelStatusBanner, SubmitButton } from "../components/ModelStatus";
 import { useToast } from "../components/Toast";
+import { FieldDefs, useNumericForm } from "../lib/useNumericForm";
+import { useModelStatus } from "../lib/useModelStatus";
+import { useCountUp } from "../lib/useCountUp";
 
-const yieldSchema = z.object({
-  crop: z.string().min(1, "Please select a crop"),
-  year: z.number().int().min(1960).max(2050),
-  rainfall_mm: z.number().min(0).max(6000),
-  pesticides_tonnes: z.number().min(0).max(500000),
-  temperature_c: z.number().min(-20).max(60),
-  area: z.string().optional(),
-});
+type YieldField = "year" | "rainfall_mm" | "pesticides_tonnes" | "temperature_c";
 
-type YieldFormData = z.infer<typeof yieldSchema>;
-
-const DEFAULT_VALUES: YieldFormData = {
-  crop: "Maize",
-  year: 2013,
-  rainfall_mm: 1485.0,
-  pesticides_tonnes: 121.0,
-  temperature_c: 16.37,
-  area: "India",
+const FIELDS: FieldDefs<YieldField> = {
+  year: { label: "Year", integer: true },
+  rainfall_mm: { label: "Average annual rainfall", unit: "mm/year" },
+  pesticides_tonnes: { label: "Pesticides used (national total)", unit: "tonnes" },
+  temperature_c: { label: "Average temperature", unit: "°C" },
 };
+
+// A row of yield_df.csv: India, Maize, 2010 (recorded yield 25,401 hg/ha = 2.54 t/ha).
+const EXAMPLE = {
+  crop: "Maize",
+  area: "India",
+  numbers: { year: "2010", rainfall_mm: "1083", pesticides_tonnes: "40093.69", temperature_c: "26.51" },
+};
+
+interface Submission {
+  result: YieldPredictResponse;
+  texts: Record<YieldField, string>;
+  crop: string;
+  area: string;
+}
+
+const fmtNumber = (x: number, digits: number) =>
+  x.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
 export const YieldPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { showSuccess } = useToast();
-  const [result, setResult] = useState<YieldPredictResponse | null>(null);
+  const [crop, setCrop] = useState("");
+  const [cropError, setCropError] = useState<string | undefined>();
+  const [area, setArea] = useState("");
+  const [submission, setSubmission] = useState<Submission | null>(null);
 
   const { data: options } = useQuery({ queryKey: ["metaOptions"], queryFn: api.getMetaOptions });
   const { data: modelsData } = useQuery({ queryKey: ["models"], queryFn: api.getModels });
-
+  const { loaded } = useModelStatus("yield_prediction");
   const yieldModel = modelsData?.models.find((m) => m.key === "yield_prediction");
-  const crops = options?.yield_prediction?.crops || [];
-  const areas = options?.yield_prediction?.areas || [];
+  const crops = options?.yield_prediction.crops ?? [];
+  const areas = options?.yield_prediction.areas ?? [];
+  const cropNames = options?.crop_names ?? {};
+  const ranges = options?.yield_prediction.allowed_ranges;
+  const years = options?.yield_prediction.year_range;
 
-  const { control, handleSubmit, reset, setValue } = useForm<YieldFormData>({
-    resolver: zodResolver(yieldSchema),
-    defaultValues: DEFAULT_VALUES,
-  });
+  const form = useNumericForm(FIELDS, ranges);
 
-  const mutation = useMutation<YieldPredictResponse, ApiError, YieldFormData>({
-    mutationFn: (values) => {
-      const payload: YieldPredictRequest = {
-        crop: values.crop,
-        year: values.year,
-        rainfall_mm: values.rainfall_mm,
-        pesticides_tonnes: values.pesticides_tonnes,
-        temperature_c: values.temperature_c,
-      };
-      if (values.area?.trim()) payload.area = values.area.trim();
-      return api.predictYield(payload);
-    },
-    onSuccess: (data) => {
-      setResult(data);
-      showSuccess(`Predicted harvest yield: ${data.yield_t_ha.toFixed(2)} t/ha`);
+  const mutation = useMutation<YieldPredictResponse, ApiError, { payload: YieldPredictRequest; meta: Omit<Submission, "result"> }>({
+    mutationFn: ({ payload }) => api.predictYield(payload),
+    onMutate: () => setSubmission(null),
+    onSuccess: (result, { meta }) => {
+      setSubmission({ result, ...meta });
+      showSuccess(`Predicted yield: ${result.yield_t_ha} t/ha`);
       queryClient.invalidateQueries({ queryKey: ["history"] });
     },
   });
 
-  const animatedYield = useCountUp(result?.yield_t_ha ?? 0, 600, 2);
+  const animatedYield = useCountUp(submission?.result.yield_t_ha ?? 0, 600, 4);
+
+  const onSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (mutation.isPending) return;
+    const submitted = form.validateAll();
+    const cropMissing = crop ? undefined : "Crop is required.";
+    setCropError(cropMissing);
+    if (!submitted || cropMissing) return;
+    const payload: YieldPredictRequest = { crop, ...submitted.numbers, area: area || null };
+    mutation.mutate({ payload, meta: { texts: submitted.texts, crop, area } });
+  };
+
+  const onReset = () => {
+    form.reset();
+    setCrop("");
+    setCropError(undefined);
+    setArea("");
+    mutation.reset();
+    setSubmission(null);
+  };
+
+  const fillExample = () => {
+    setCrop(EXAMPLE.crop);
+    setCropError(undefined);
+    setArea(EXAMPLE.area);
+    form.fill(EXAMPLE.numbers);
+  };
 
   const copyResult = () => {
-    if (!result) return;
-    const text = `Yield Forecast: ${result.crop} (${result.year}) — ${result.yield_t_ha.toFixed(2)} t/ha (${result.yield_hg_ha.toLocaleString()} hg/ha)`;
-    navigator.clipboard.writeText(text);
-    showSuccess("Yield forecast copied to clipboard");
+    if (!submission) return;
+    const r = submission.result;
+    navigator.clipboard
+      .writeText(`Yield forecast: ${r.crop} ${r.year} — ${r.yield_t_ha} t/ha (${r.yield_hg_ha} hg/ha), ${r.variant_label}`)
+      .then(() => showSuccess("Result copied to clipboard"))
+      .catch(() => undefined);
   };
+
+  const result = submission?.result;
 
   return (
     <div>
       <PageHeader
-        title="Crop yield prediction"
-        description="Forecast harvest yields in tonnes per hectare from historical agricultural inputs, rainfall, and regional weather."
+        title="Crop yield forecast"
+        description="Forecast the national average yield of a crop from rainfall, pesticide use and temperature. Choosing a known country uses the more accurate with-country model."
       />
 
-      {yieldModel && <Disclosure model={yieldModel} className="mb-6" />}
+      {yieldModel && <Disclosure model={yieldModel} className="mb-4" />}
+      <ModelStatusBanner modelKey="yield_prediction" className="mb-4" />
 
       {mutation.isError && (
-        <Banner
-          type="error"
-          title="Prediction Failed"
-          message={mutation.error?.error?.message || "An unexpected error occurred."}
-          className="mb-6"
-        />
+        <Banner type="error" title="Prediction failed" message={errorMessage(mutation.error)} className="mb-4" />
       )}
 
-      <form onSubmit={handleSubmit((v) => mutation.mutate(v))} className="space-y-5">
-        <div className="flex items-center justify-between pb-1 border-b border-border/60">
-          <span className="text-xs font-semibold text-muted uppercase tracking-wider">
-            Agricultural Parameters
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setValue("crop", "Maize");
-                setValue("area", "India");
-                setValue("year", 2013);
-                setValue("rainfall_mm", 1485.0);
-                setValue("pesticides_tonnes", 121.0);
-                setValue("temperature_c", 16.37);
-              }}
-              className="text-xs text-accent hover:text-accent-strong font-medium transition-colors"
-            >
-              Fill example
-            </button>
-            <span className="text-border">•</span>
-            <button
-              type="button"
-              onClick={() => reset(DEFAULT_VALUES)}
-              className="text-xs text-muted hover:text-text transition-colors"
-            >
-              Reset
-            </button>
-          </div>
-        </div>
+      <form onSubmit={onSubmit} noValidate className="space-y-5">
+        <FormToolbar title="Crop, place and climate" onExample={fillExample} onReset={onReset} />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <Controller
-            name="crop"
-            control={control}
-            render={({ field }) => (
-              <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-medium text-text">Crop Selection</label>
-                <Select
-                  value={field.value}
-                  onChange={field.onChange}
-                  options={crops.map((c) => ({ label: c, value: c }))}
-                  placeholder="Select crop..."
-                />
-              </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="yield-crop" className="text-xs font-medium text-text">
+              Crop<span className="text-error ml-0.5" aria-hidden="true">*</span>
+            </label>
+            <Select
+              id="yield-crop"
+              value={crop}
+              onChange={(e) => {
+                setCrop(e.target.value);
+                setCropError(undefined);
+              }}
+              options={crops.map((c) => ({ label: cropNames[c] || c, value: c }))}
+              placeholder="Select a crop…"
+              hasError={!!cropError}
+              aria-invalid={cropError ? true : undefined}
+              aria-describedby={cropError ? "yield-crop-error" : undefined}
+            />
+            {cropError && (
+              <span id="yield-crop-error" role="alert" className="text-xs text-error">{cropError}</span>
             )}
-          />
+          </div>
 
-          <Controller
-            name="area"
-            control={control}
-            render={({ field }) => (
-              <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-medium text-text">
-                  Country / Region <span className="text-muted font-normal">(Optional)</span>
-                </label>
-                <Combobox
-                  options={areas.map((a) => ({ label: a, value: a }))}
-                  value={field.value || ""}
-                  onChange={field.onChange}
-                  placeholder="Select country or leave empty for Variant A..."
-                />
-              </div>
-            )}
-          />
+          <div className="flex flex-col gap-1.5">
+            <span id="yield-area-label" className="text-xs font-medium text-text">
+              Country <span className="text-muted font-normal">(optional)</span>
+            </span>
+            <Combobox
+              labelId="yield-area-label"
+              options={areas.map((a) => ({ label: a, value: a }))}
+              value={area}
+              onChange={setArea}
+              placeholder="No country (use the no-country model)"
+            />
+            <span className="text-[11px] text-muted">
+              {area ? "With-country model (Variant B)" : "No-country model (Variant A)"}
+            </span>
+          </div>
 
-          <Controller
-            name="year"
-            control={control}
-            render={({ field }) => (
-              <Slider label="Harvest Year" value={field.value} onChange={field.onChange} min={1990} max={2026} step={1} hint="Training set: 1990–2013" required />
-            )}
-          />
-
-          <Controller
-            name="temperature_c"
-            control={control}
-            render={({ field }) => (
-              <Slider label="Average Temperature" value={field.value} onChange={field.onChange} min={-10} max={45} step={0.1} unit="°C" required />
-            )}
-          />
-
-          <Controller
-            name="rainfall_mm"
-            control={control}
-            render={({ field }) => (
-              <Slider label="Annual Precipitation" value={field.value} onChange={field.onChange} min={50} max={4000} step={1} unit="mm" required />
-            )}
-          />
-
-          <Controller
-            name="pesticides_tonnes"
-            control={control}
-            render={({ field }) => (
-              <Slider label="Pesticides Quantity" value={field.value} onChange={field.onChange} min={0} max={150000} step={1} unit="t" required />
-            )}
-          />
+          {(Object.keys(FIELDS) as YieldField[]).map((key) => (
+            <NumericField
+              key={key}
+              id={`yield-${key}`}
+              label={FIELDS[key].label}
+              unit={FIELDS[key].unit}
+              integer={FIELDS[key].integer}
+              range={ranges?.[key]}
+              value={form.values[key]}
+              error={form.errors[key]}
+              onChange={(raw) => form.setValue(key, raw)}
+              onBlur={() => form.blur(key)}
+            />
+          ))}
         </div>
+        {years && (
+          <p className="text-[11px] text-muted">
+            The data covers {years.training_min}–{years.training_max}. Later years are accepted with a warning, because
+            tree models cannot extrapolate trends.
+          </p>
+        )}
 
-        <div className="pt-2">
-          <button
-            type="submit"
-            disabled={mutation.isPending}
-            className="h-9 px-5 rounded-md bg-accent text-on-accent font-semibold text-xs hover:bg-accent-strong transition-colors flex items-center justify-center gap-2 focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50 min-h-[40px] sm:min-h-[36px] w-full sm:w-auto shadow-sm"
-          >
-            {mutation.isPending ? (
-              <>
-                <span className="h-3 w-3 border-2 border-on-accent/30 border-t-on-accent rounded-full animate-spin" />
-                <span>Predicting yield...</span>
-              </>
-            ) : (
-              "Predict crop yield"
-            )}
-          </button>
-        </div>
+        <SubmitButton pending={mutation.isPending} disabled={loaded === false} label="Predict yield" pendingLabel="Predicting…" />
       </form>
 
-      {/* Results Section */}
       <section aria-live="polite" className="mt-8">
-        {result && (
+        {submission && result && (
           <div className="rounded-card border border-border bg-surface p-5 animate-slide-up shadow-sm space-y-5">
-            {result.warnings?.map((warn, i) => (
-              <Banner key={i} type="warning" title="Agronomic Notice" message={warn} />
+            {result.warnings.map((warn, i) => (
+              <Banner key={i} type="warning" title="Note" message={warn} />
             ))}
 
-            <div className="flex flex-col sm:flex-row items-start sm:items-baseline justify-between gap-3 border-b border-border pb-4">
+            <div className="flex flex-col sm:flex-row items-start sm:items-end justify-between gap-3 border-b border-border pb-4">
               <div>
-                <span className="text-xs text-muted block mb-1 font-medium">Estimated Crop Yield</span>
-                <div className="flex items-baseline gap-2">
-                  <span className="text-4xl font-semibold text-text tabular-nums tracking-tight">
-                    {animatedYield}
-                  </span>
-                  <span className="text-sm font-medium text-muted">tonnes / ha</span>
+                <span className="text-xs text-muted block mb-1 font-medium">
+                  Predicted yield — {cropNames[result.crop] || result.crop}, {result.year}
+                  {result.area ? `, ${result.area}` : ""}
+                </span>
+                <div className="flex items-baseline gap-2 flex-wrap">
+                  <span className="text-4xl font-semibold text-text tabular-nums tracking-tight">{animatedYield}</span>
+                  <span className="text-sm font-medium text-muted">t/ha</span>
                 </div>
                 <div className="text-xs text-muted tabular-nums mt-0.5">
-                  ({result.yield_hg_ha.toLocaleString()} hg/ha)
+                  = {fmtNumber(result.yield_hg_ha, 2)} hg/ha (1 t/ha = 10,000 hg/ha)
                 </div>
               </div>
-
               <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-surface-2 border border-border text-text">
-                {result.variant_used === "variant_b_area_specific"
-                  ? "Variant B (Area-specific)"
-                  : "Variant A (Global fallback)"}
+                {result.variant_label}
               </span>
             </div>
 
-            {result.prediction_interval_80_t_ha && (
-              <PercentileRangeBar
-                prediction={result.yield_t_ha}
-                interval={result.prediction_interval_80_t_ha}
-              />
+            {result.prediction_interval_80_t_ha && result.prediction_interval_80_hg_ha && (
+              <div className="space-y-1">
+                <PercentileRangeBar prediction={result.yield_t_ha} interval={result.prediction_interval_80_t_ha} />
+                <p className="text-[11px] text-muted tabular-nums">
+                  In hg/ha: {fmtNumber(result.prediction_interval_80_hg_ha[0], 2)} – {fmtNumber(result.prediction_interval_80_hg_ha[1], 2)}
+                </p>
+              </div>
             )}
 
-            <div className="flex items-center justify-between pt-3 border-t border-border text-xs">
+            <InputsUsed
+              items={[
+                { label: "Crop", value: cropNames[submission.crop] || submission.crop },
+                { label: "Country", value: submission.area || "none (no-country model)" },
+                ...(Object.keys(FIELDS) as YieldField[]).map((key) => ({
+                  label: FIELDS[key].label,
+                  value: submission.texts[key],
+                  unit: FIELDS[key].unit,
+                })),
+              ]}
+            />
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-border">
               <span className="text-[11px] text-muted">{result.note}</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={copyResult}
-                  className="h-8 px-3 rounded-md border border-border bg-surface-2 text-xs font-medium text-muted hover:text-text flex items-center gap-1.5 transition-colors"
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Copy
-                </button>
-                <button
-                  type="button"
-                  onClick={() => mutation.mutate(DEFAULT_VALUES)}
-                  className="h-8 px-3 rounded-md border border-border bg-surface-2 text-xs font-medium text-muted hover:text-text flex items-center gap-1.5 transition-colors"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Run again
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={copyResult}
+                className="h-8 px-3 rounded-md border border-border bg-surface-2 text-xs font-medium text-muted hover:text-text flex items-center gap-1.5 transition-colors shrink-0 self-end sm:self-auto"
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                Copy
+              </button>
             </div>
           </div>
         )}

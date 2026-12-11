@@ -2,7 +2,7 @@ export interface ApiError {
   error: {
     code: string;
     message: string;
-    details: string[];
+    details: unknown[];
   };
 }
 
@@ -11,7 +11,15 @@ export interface ModelHealthStatus {
   version: string;
   run_mode: string;
   error?: string | null;
+  load_seconds?: number | null;
+  details: Record<string, unknown>;
 }
+
+export type ModelKey =
+  | "crop_recommendation"
+  | "fertilizer_recommendation"
+  | "yield_prediction"
+  | "disease_detection";
 
 export interface HealthResponse {
   status: string;
@@ -23,6 +31,8 @@ export interface ModelDetailItem {
   key: string;
   name: string;
   version: string;
+  run_mode: string;
+  loaded: boolean;
   training_date?: string | null;
   headline_metrics: Record<string, unknown>;
   input_schema: Record<string, unknown>;
@@ -40,21 +50,41 @@ export interface RangeBounds {
   std?: number;
 }
 
+/** Allowed range for one API field, derived by the backend from the artifact. */
+export interface AllowedRange {
+  min: number;
+  max: number;
+  training_min: number;
+  training_max: number;
+  unit: string;
+  label: string;
+  integer: boolean;
+}
+
 export interface MetaOptionsResponse {
   crop_recommendation: {
+    allowed_ranges: Partial<Record<keyof CropPredictRequest, AllowedRange>>;
     input_ranges: Record<string, RangeBounds>;
     classes: string[];
   };
   yield_prediction: {
     crops: string[];
     areas: string[];
+    allowed_ranges: Partial<Record<"year" | "rainfall_mm" | "pesticides_tonnes" | "temperature_c", AllowedRange>>;
     input_ranges: Record<string, RangeBounds>;
-    year_range: { min: number; max: number; training_max: number };
+    year_range: { min: number; max: number; training_min: number; training_max: number };
   };
   fertilizer_recommendation: {
     soil_types: string[];
     crop_types: string[];
+    classes: string[];
+    allowed_ranges: Partial<Record<"temperature" | "humidity" | "moisture" | "nitrogen" | "potassium" | "phosphorous", AllowedRange>>;
     numeric_ranges: Record<string, RangeBounds>;
+  };
+  disease_detection: {
+    max_upload_mb: number;
+    accepted_formats: string[];
+    num_classes: number;
   };
   crop_names: Record<string, string>;
 }
@@ -71,14 +101,17 @@ export interface CropPredictRequest {
 
 export interface CropRecommendationItem {
   crop: string;
+  display_name: string;
   probability: number;
   percentage: string;
 }
 
 export interface CropPredictResponse {
   top_crop: string;
+  top_crop_display_name: string;
   top_probability: number;
   recommendations: CropRecommendationItem[];
+  inputs: Record<string, number>;
 }
 
 export interface YieldPredictRequest {
@@ -87,18 +120,21 @@ export interface YieldPredictRequest {
   rainfall_mm: number;
   pesticides_tonnes: number;
   temperature_c: number;
-  area?: string;
+  area?: string | null;
 }
 
 export interface YieldPredictResponse {
   crop: string;
   year: number;
-  yield_hg_ha: number;
+  area: string | null;
   yield_t_ha: number;
-  prediction_interval_80_hg_ha?: [number, number] | null;
-  prediction_interval_80_t_ha?: [number, number] | null;
-  variant_used: string;
+  yield_hg_ha: number;
+  prediction_interval_80_t_ha: [number, number] | null;
+  prediction_interval_80_hg_ha: [number, number] | null;
+  variant_used: "with_country" | "no_country";
+  variant_label: string;
   warnings: string[];
+  inputs: Record<string, unknown>;
   note: string;
 }
 
@@ -142,8 +178,10 @@ export interface DiseasePredictResponse {
   predicted_class: string;
   confidence: number;
   uncertain: boolean;
+  uncertainty_threshold: number;
+  calibrated: boolean;
   top_predictions: DiseasePredictionItem[];
-  gradcam_base64?: string | null;
+  gradcam_base64: string | null;
   note: string;
 }
 

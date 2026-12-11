@@ -5,6 +5,7 @@ import { cn } from "../lib/utils";
 interface DropzoneProps {
   onFileSelect: (file: File) => void;
   selectedFile: File | null;
+  previewUrl: string | null;
   onRemove: () => void;
   maxMb?: number;
   disabled?: boolean;
@@ -13,23 +14,13 @@ interface DropzoneProps {
 export const Dropzone: React.FC<DropzoneProps> = ({
   onFileSelect,
   selectedFile,
+  previewUrl,
   onRemove,
   maxMb = 8,
   disabled,
 }) => {
   const [isDragOver, setIsDragOver] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (selectedFile) {
-      const url = URL.createObjectURL(selectedFile);
-      setPreviewUrl(url);
-      return () => URL.revokeObjectURL(url);
-    } else {
-      setPreviewUrl(null);
-    }
-  }, [selectedFile]);
 
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
@@ -37,9 +28,7 @@ export const Dropzone: React.FC<DropzoneProps> = ({
       const files = e.clipboardData?.files;
       if (files && files.length > 0) {
         const file = files[0];
-        if (file.type.startsWith("image/")) {
-          onFileSelect(file);
-        }
+        onFileSelect(file); // the page validates type and size
       }
     };
     window.addEventListener("paste", handlePaste);
@@ -69,7 +58,7 @@ export const Dropzone: React.FC<DropzoneProps> = ({
       <div className="relative rounded-card border border-border bg-surface p-3.5 flex flex-col sm:flex-row items-center gap-4">
         <img
           src={previewUrl}
-          alt="Selected leaf preview"
+          alt="Selected leaf"
           className="h-28 w-28 object-cover rounded-md border border-border shrink-0"
         />
         <div className="flex-1 min-w-0 flex flex-col gap-1 text-center sm:text-left">
@@ -99,8 +88,10 @@ export const Dropzone: React.FC<DropzoneProps> = ({
   return (
     <div
       role="button"
-      tabIndex={0}
-      onClick={() => inputRef.current?.click()}
+      tabIndex={disabled ? -1 : 0}
+      aria-label="Upload a leaf photo"
+      aria-disabled={disabled}
+      onClick={() => !disabled && inputRef.current?.click()}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -124,6 +115,7 @@ export const Dropzone: React.FC<DropzoneProps> = ({
           if (e.target.files && e.target.files.length > 0) {
             onFileSelect(e.target.files[0]);
           }
+          e.target.value = ""; // allow choosing the same file again
         }}
         className="hidden"
         disabled={disabled}

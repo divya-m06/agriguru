@@ -13,7 +13,10 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { api, errorMessage } from "../api/client";
 import { cn } from "../lib/utils";
+import { Banner } from "./Banner";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { CommandPalette } from "./CommandPalette";
 
@@ -33,6 +36,11 @@ export const Layout: React.FC = () => {
   });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const location = useLocation();
+  const { isError: backendDown, error: healthError } = useQuery({
+    queryKey: ["health"],
+    queryFn: api.getHealth,
+    refetchInterval: 30_000,
+  });
 
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
@@ -56,7 +64,7 @@ export const Layout: React.FC = () => {
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
 
       {/* Mobile Top Bar */}
-      <div className="md:hidden flex items-center justify-between h-13 px-4 border-b border-border bg-surface sticky top-0 z-30">
+      <div className="md:hidden flex items-center justify-between h-14 px-4 border-b border-border bg-surface sticky top-0 z-30">
         <div className="flex items-center gap-2">
           <span className="h-2 w-2 rounded-full bg-accent" />
           <span className="font-semibold text-sm text-text">Smart Farming</span>
@@ -75,6 +83,7 @@ export const Layout: React.FC = () => {
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
             className="p-2 text-muted hover:text-text rounded-md border border-border bg-surface-2"
             aria-label="Toggle menu"
+            aria-expanded={mobileMenuOpen}
           >
             {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>
@@ -83,7 +92,7 @@ export const Layout: React.FC = () => {
 
       {/* Mobile Sheet */}
       {mobileMenuOpen && (
-        <div className="md:hidden fixed inset-0 top-13 z-20 bg-background/95 p-4 flex flex-col gap-2 border-b border-border animate-slide-up">
+        <div className="md:hidden fixed inset-0 top-14 z-20 bg-background/95 p-4 flex flex-col gap-2 border-b border-border animate-slide-up">
           <nav className="flex flex-col gap-1 flex-1">
             {NAV_ITEMS.map((item) => (
               <NavLink
@@ -151,14 +160,14 @@ export const Layout: React.FC = () => {
             {!collapsed && <span className="truncate">Search...</span>}
           </div>
           {!collapsed && (
-            <kbd className="text-[10px] bg-surface px-1 py-0.2 rounded border border-border font-mono">
+            <kbd className="text-[10px] bg-surface px-1 py-0.5 rounded border border-border font-mono">
               Ctrl K
             </kbd>
           )}
         </button>
 
         {/* Navigation Items */}
-        <nav className="flex flex-col gap-1 flex-1">
+        <nav aria-label="Main" className="flex flex-col gap-1 flex-1">
           {NAV_ITEMS.map((item) => {
             const isActive = location.pathname === item.path;
             return (
@@ -166,6 +175,7 @@ export const Layout: React.FC = () => {
                 key={item.path}
                 to={item.path}
                 title={collapsed ? item.label : undefined}
+                aria-label={collapsed ? item.label : undefined}
                 className={cn(
                   "flex items-center gap-2.5 px-2.5 py-1.5 rounded-full text-xs font-medium transition-colors",
                   isActive
@@ -190,6 +200,9 @@ export const Layout: React.FC = () => {
       {/* Main Content Column (max 880px) */}
       <main className="flex-1 p-4 md:p-8 lg:p-10 overflow-y-auto">
         <div className="w-full max-w-[880px] animate-slide-up">
+          {backendDown && (
+            <Banner type="error" title="Backend unreachable" message={errorMessage(healthError)} className="mb-6" />
+          )}
           <Outlet />
         </div>
       </main>

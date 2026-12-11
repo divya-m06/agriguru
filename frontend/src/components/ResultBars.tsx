@@ -38,7 +38,7 @@ export const ResultBars: React.FC<ResultBarsProps> = ({ items, className }) => {
               <span className={cn("font-medium flex items-center gap-1.5", isTop ? "text-text" : "text-muted")}>
                 {item.label}
                 {isTop && (
-                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-accent-deep text-accent border border-accent/20">
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-accent-deep text-accent border border-accent/20">
                     Top
                   </span>
                 )}

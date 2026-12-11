@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Sprout, ScanEye, TrendingUp, FlaskConical } from "lucide-react";
 import { api } from "../api/client";
-import { Banner } from "../components/Banner";
+import { MetaOptionsResponse } from "../api/types";
 import { formatRelativeTime, formatDateTime } from "../lib/utils";
 
 const TOOLS = [
@@ -13,7 +13,7 @@ const TOOLS = [
     description: "Evaluates soil nitrogen, phosphorus, potassium, and climate data to suggest the best crops.",
     icon: Sprout,
     dotColor: "var(--tool-crop)",
-    stat: "22 crop varieties • 99.5% test accuracy",
+    stat: (o?: MetaOptionsResponse) => (o ? `${o.crop_recommendation.classes.length} crops` : ""),
   },
   {
     path: "/disease",
@@ -21,15 +21,17 @@ const TOOLS = [
     description: "Diagnoses plant diseases from leaf photographs with Grad-CAM visual attention overlays.",
     icon: ScanEye,
     dotColor: "var(--tool-disease)",
-    stat: "38 plant pathologies • Calibrated uncertainty",
+    stat: (o?: MetaOptionsResponse) =>
+      o?.disease_detection.num_classes ? `${o.disease_detection.num_classes} leaf classes • uncertainty flag` : "Uncertainty flag • Grad-CAM",
   },
   {
     path: "/yield",
     name: "Yield forecast",
-    description: "Projects expected crop yield in tonnes/ha with 80% prediction intervals from climate data.",
+    description: "Forecasts national average crop yield in t/ha (and hg/ha) with a 10th–90th percentile range.",
     icon: TrendingUp,
     dotColor: "var(--tool-yield)",
-    stat: "101 countries & regions • Dual variant routing",
+    stat: (o?: MetaOptionsResponse) =>
+      o ? `${o.yield_prediction.crops.length} crops • ${o.yield_prediction.areas.length} countries • t/ha and hg/ha` : "",
   },
   {
     path: "/fertilizer",
@@ -37,7 +39,8 @@ const TOOLS = [
     description: "Identifies soil nutrient deficiencies and suggests chemical fertilizers tailored to soil and crop types.",
     icon: FlaskConical,
     dotColor: "var(--tool-fertilizer)",
-    stat: "7 fertilizer compounds • Soil assay guidance",
+    stat: (o?: MetaOptionsResponse) =>
+      o ? `${o.fertilizer_recommendation.classes.length} fertilizers • ${o.fertilizer_recommendation.soil_types.length} soil types` : "",
   },
 ];
 
@@ -51,15 +54,18 @@ const TOOL_DOTS: Record<string, string> = {
 export const OverviewPage: React.FC = () => {
   const [showStatusTooltip, setShowStatusTooltip] = useState(false);
 
-  const { data: health, isError: isHealthError, error: healthError } = useQuery({
+  const { data: health, isError: isHealthError } = useQuery({
     queryKey: ["health"],
     queryFn: api.getHealth,
+    refetchInterval: 30_000,
   });
 
-  const { data: historyData, isLoading: historyLoading } = useQuery({
-    queryKey: ["history", 5, 0],
-    queryFn: () => api.getHistory(undefined, 5, 0),
+  const { data: historyData, isLoading: historyLoading, isError: historyError } = useQuery({
+    queryKey: ["history", "recent", 5],
+    queryFn: () => api.getHistory({ limit: 5 }),
   });
+
+  const { data: options } = useQuery({ queryKey: ["metaOptions"], queryFn: api.getMetaOptions });
 
   const loadedCount = health
     ? Object.values(health.models).filter((m) => m.loaded).length
@@ -100,10 +106,15 @@ export const OverviewPage: React.FC = () => {
 
         {/* Model status pill with tooltip */}
         <div className="relative inline-block self-start sm:self-auto">
-          <div
+          <button
+            type="button"
             onMouseEnter={() => setShowStatusTooltip(true)}
             onMouseLeave={() => setShowStatusTooltip(false)}
-            className="flex items-center gap-2 px-2.5 py-1 rounded-full border border-border bg-surface text-xs text-text cursor-pointer hover:border-border-strong transition-colors"
+            onFocus={() => setShowStatusTooltip(true)}
+            onBlur={() => setShowStatusTooltip(false)}
+            aria-expanded={showStatusTooltip}
+            aria-controls="model-status-tooltip"
+            className="flex items-center gap-2 px-2.5 py-1 rounded-full border border-border bg-surface text-xs text-text hover:border-border-strong transition-colors"
           >
             <span
               className={`h-2 w-2 rounded-full ${
@@ -111,13 +122,13 @@ export const OverviewPage: React.FC = () => {
               }`}
             />
             <span className="font-medium text-[11px] tabular-nums">
-              {health ? `${loadedCount}/${totalCount} models ready` : "Checking..."}
+              {health ? `${loadedCount}/${totalCount} models ready` : isHealthError ? "Backend offline" : "Checking…"}
             </span>
-          </div>
+          </button>
 
           {/* Status Tooltip */}
           {showStatusTooltip && health && (
-            <div className="absolute right-0 top-full mt-2 w-64 rounded-md border border-border bg-surface shadow-overlay p-3 text-xs z-30 animate-slide-up">
+            <div id="model-status-tooltip" role="status" className="absolute right-0 top-full mt-2 w-72 rounded-md border border-border bg-surface shadow-overlay p-3 text-xs z-30 animate-slide-up">
               <div className="text-[11px] font-semibold text-text mb-2 border-b border-border pb-1">
                 Model Service Status
               </div>
@@ -125,10 +136,10 @@ export const OverviewPage: React.FC = () => {
                 {Object.entries(health.models).map(([key, val]) => (
                   <div key={key} className="flex items-center justify-between text-[11px]">
                     <span className="text-muted capitalize truncate max-w-[140px]">
-                      {key.replace("_", " ")}
+                      {key.replace(/_/g, " ")}
                     </span>
                     <span className={val.loaded ? "text-accent font-medium" : "text-error"}>
-                      {val.loaded ? "Loaded" : "Unavailable"}
+                      {val.loaded ? (val.run_mode === "quick" ? "Loaded (quick run)" : "Loaded") : "Unavailable"}
                     </span>
                   </div>
                 ))}
@@ -140,14 +151,6 @@ export const OverviewPage: React.FC = () => {
 
       <div className="h-px w-full bg-border mb-6" />
 
-      {isHealthError && (
-        <Banner
-          type="error"
-          title="Backend Unreachable"
-          message={`Could not connect to the API server: ${(healthError as { error?: { message?: string } })?.error?.message || "Check uvicorn"}. Ensure it is running on port 8000.`}
-          className="mb-6"
-        />
-      )}
 
       {/* Interactive Tool Cards */}
       <section className="mb-8">
@@ -180,7 +183,7 @@ export const OverviewPage: React.FC = () => {
               </div>
 
               <div className="mt-3 pt-2.5 border-t border-border/60 text-[11px] text-muted font-medium">
-                {tool.stat}
+                {tool.stat(options) || "\u00a0"}
               </div>
             </Link>
           ))}
@@ -201,7 +204,11 @@ export const OverviewPage: React.FC = () => {
           </Link>
         </div>
 
-        {historyLoading ? (
+        {historyError ? (
+          <div className="rounded-card border border-border p-6 text-center text-xs text-muted bg-surface">
+            Recent predictions are unavailable while the backend is offline.
+          </div>
+        ) : historyLoading ? (
           <div className="rounded-card border border-border p-6 text-center text-xs text-muted bg-surface">
             Loading recent inferences...
           </div>
@@ -211,13 +218,15 @@ export const OverviewPage: React.FC = () => {
               {historyData.items.map((item) => {
                 let topResult = "—";
                 if (item.model === "crop_recommendation") {
-                  topResult = String(item.output.top_crop || "—");
+                  topResult = String(item.output.top_crop_display_name || item.output.top_crop || "—");
                 } else if (item.model === "yield_prediction") {
-                  topResult = `${Number(item.output.yield_t_ha).toFixed(2)} t/ha`;
+                  topResult = `${item.output.yield_t_ha} t/ha`;
                 } else if (item.model === "fertilizer_recommendation") {
                   topResult = String(item.output.top_fertilizer || "—");
                 } else if (item.model === "disease_detection") {
-                  topResult = `${item.output.predicted_crop} — ${item.output.predicted_disease}`;
+                  topResult = item.output.uncertain
+                    ? `Uncertain — possibly ${item.output.predicted_disease}`
+                    : `${item.output.predicted_crop} — ${item.output.predicted_disease}`;
                 }
 
                 return (
@@ -231,7 +240,7 @@ export const OverviewPage: React.FC = () => {
                         style={{ backgroundColor: TOOL_DOTS[item.model] || "var(--color-accent)" }}
                       />
                       <div className="min-w-0">
-                        <div className="font-semibold text-text capitalize truncate">
+                        <div className="font-semibold text-text truncate">
                           {topResult}
                         </div>
                         <div className="text-[11px] text-muted truncate">

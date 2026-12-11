@@ -12,73 +12,83 @@ import {
   DiseasePredictResponse,
   HistoryListResponse,
   HistoryDeleteResponse,
+  ModelKey,
 } from "./types";
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
+/** Defaults to the Vite dev proxy (/api -> http://127.0.0.1:8000). Set VITE_API_URL to call the API directly. */
+export const API_BASE_URL: string = import.meta.env.VITE_API_URL || "/api/v1";
+
+const TIMEOUT_MS = 60_000;
+
+function apiError(code: string, message: string, details: unknown[] = []): ApiError {
+  return { error: { code, message, details } };
+}
+
+const UNREACHABLE = apiError(
+  "backend_unreachable",
+  "Cannot reach the backend API. Start it with: .\\.venv\\Scripts\\python.exe -m uvicorn app.main:app --app-dir backend --port 8000"
+);
+
+export function isApiError(value: unknown): value is ApiError {
+  const err = (value as ApiError | null)?.error;
+  return typeof err?.code === "string" && typeof err?.message === "string";
+}
+
+/** Human-readable message for anything a query or mutation can throw. */
+export function errorMessage(value: unknown): string {
+  if (isApiError(value)) return value.error.message;
+  if (value instanceof Error) return value.message;
+  return "An unexpected error occurred.";
+}
 
 async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
-  const url = `${API_BASE_URL}${endpoint}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   let response: Response;
   try {
-    response = await fetch(url, options);
+    response = await fetch(`${API_BASE_URL}${endpoint}`, { ...options, signal: controller.signal });
   } catch (err) {
-    throw {
-      error: {
-        code: "network_error",
-        message: `Cannot connect to backend server at ${API_BASE_URL}. Ensure uvicorn is running: python -m uvicorn app.main:app --reload --port 8000`,
-        details: [String(err)],
-      },
-    } as ApiError;
-  }
-
-  if (!response.ok) {
-    let errJson: ApiError;
-    try {
-      errJson = await response.json();
-    } catch {
-      errJson = {
-        error: {
-          code: `http_${response.status}`,
-          message: `Request failed with status ${response.status} (${response.statusText}).`,
-          details: [],
-        },
-      };
+    if ((err as Error)?.name === "AbortError") {
+      throw apiError("timeout", `The server did not answer within ${TIMEOUT_MS / 1000} seconds.`);
     }
-    throw errJson;
+    throw UNREACHABLE;
+  } finally {
+    clearTimeout(timer);
   }
 
-  return response.json() as Promise<T>;
+  if (response.ok) return (await response.json()) as T;
+
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  if (isApiError(body)) throw body;
+  // The Vite proxy answers 5xx without a JSON body when the backend is down.
+  if (response.status >= 500) throw UNREACHABLE;
+  throw apiError(`http_${response.status}`, `Request failed with status ${response.status}.`);
+}
+
+function postJson<T>(endpoint: string, payload: unknown): Promise<T> {
+  return request<T>(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 export const api = {
   getHealth: () => request<HealthResponse>("/health"),
-
   getModels: () => request<ModelsListResponse>("/models"),
-
   getMetaOptions: () => request<MetaOptionsResponse>("/meta/options"),
 
-  predictCrop: (payload: CropPredictRequest) =>
-    request<CropPredictResponse>("/predict/crop", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }),
-
-  predictYield: (payload: YieldPredictRequest) =>
-    request<YieldPredictResponse>("/predict/yield", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }),
-
+  predictCrop: (payload: CropPredictRequest) => postJson<CropPredictResponse>("/predict/crop", payload),
+  predictYield: (payload: YieldPredictRequest) => postJson<YieldPredictResponse>("/predict/yield", payload),
   predictFertilizer: (payload: FertilizerPredictRequest) =>
-    request<FertilizerPredictResponse>("/predict/fertilizer", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }),
+    postJson<FertilizerPredictResponse>("/predict/fertilizer", payload),
 
-  predictDisease: (file: File, gradcam: boolean = true) => {
+  predictDisease: (file: File, gradcam = true) => {
     const formData = new FormData();
     formData.append("file", file);
     return request<DiseasePredictResponse>(`/predict/disease?gradcam=${gradcam}`, {
@@ -87,26 +97,13 @@ export const api = {
     });
   },
 
-  getHistory: (modelOrLimit?: string | number, limit: number = 20, offset: number = 0) => {
-    let model: string | undefined;
-    let actualLimit = limit;
-    let actualOffset = offset;
-    if (typeof modelOrLimit === "number") {
-      actualLimit = modelOrLimit;
-      actualOffset = typeof limit === "number" && limit !== 20 ? limit : 0;
-      model = undefined;
-    } else {
-      model = modelOrLimit;
-    }
-    const params = new URLSearchParams();
-    if (model) params.set("model", model);
-    params.set("limit", actualLimit.toString());
-    params.set("offset", actualOffset.toString());
-    return request<HistoryListResponse>(`/history?${params.toString()}`);
+  getHistory: (params: { model?: ModelKey; limit?: number; offset?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (params.model) query.set("model", params.model);
+    query.set("limit", String(params.limit ?? 20));
+    query.set("offset", String(params.offset ?? 0));
+    return request<HistoryListResponse>(`/history?${query.toString()}`);
   },
 
-  deleteHistory: (id: number) =>
-    request<HistoryDeleteResponse>(`/history/${id}`, {
-      method: "DELETE",
-    }),
+  deleteHistory: (id: number) => request<HistoryDeleteResponse>(`/history/${id}`, { method: "DELETE" }),
 };
