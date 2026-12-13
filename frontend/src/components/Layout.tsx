@@ -2,10 +2,6 @@ import React, { useState, useEffect } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import {
   LayoutGrid,
-  Sprout,
-  ScanEye,
-  TrendingUp,
-  FlaskConical,
   Clock,
   Menu,
   X,
@@ -15,6 +11,7 @@ import {
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api, errorMessage } from "../api/client";
+import { APP_NAME, TOOLS } from "../lib/tools";
 import { cn } from "../lib/utils";
 import { Banner } from "./Banner";
 import { ThemeSwitcher } from "./ThemeSwitcher";
@@ -22,11 +19,8 @@ import { CommandPalette } from "./CommandPalette";
 
 const NAV_ITEMS = [
   { path: "/", label: "Overview", icon: LayoutGrid },
-  { path: "/crop", label: "Crop recommendation", icon: Sprout },
-  { path: "/disease", label: "Disease detection", icon: ScanEye },
-  { path: "/yield", label: "Yield forecast", icon: TrendingUp },
-  { path: "/fertilizer", label: "Fertilizer", icon: FlaskConical },
-  { path: "/history", label: "History", icon: Clock },
+  ...TOOLS,
+  { path: "/history", label: "Prediction history", icon: Clock },
 ];
 
 export const Layout: React.FC = () => {
@@ -53,6 +47,11 @@ export const Layout: React.FC = () => {
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, []);
 
+  useEffect(() => {
+    const page = NAV_ITEMS.find((item) => item.path === location.pathname);
+    document.title = page && page.path !== "/" ? `${page.label} | ${APP_NAME}` : APP_NAME;
+  }, [location.pathname]);
+
   const toggleCollapsed = () => {
     const next = !collapsed;
     setCollapsed(next);
@@ -67,7 +66,7 @@ export const Layout: React.FC = () => {
       <div className="md:hidden flex items-center justify-between h-14 px-4 border-b border-border bg-surface sticky top-0 z-30">
         <div className="flex items-center gap-2">
           <span className="h-2 w-2 rounded-full bg-accent" />
-          <span className="font-semibold text-sm text-text">Smart Farming</span>
+          <span className="font-semibold text-sm text-text">{APP_NAME}</span>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -92,7 +91,7 @@ export const Layout: React.FC = () => {
 
       {/* Mobile Sheet */}
       {mobileMenuOpen && (
-        <div className="md:hidden fixed inset-0 top-14 z-20 bg-background/95 p-4 flex flex-col gap-2 border-b border-border animate-slide-up">
+        <div className="md:hidden fixed inset-0 top-14 z-20 bg-background p-4 flex flex-col gap-2 border-b border-border animate-slide-up">
           <nav className="flex flex-col gap-1 flex-1">
             {NAV_ITEMS.map((item) => (
               <NavLink
@@ -131,13 +130,16 @@ export const Layout: React.FC = () => {
           {!collapsed && (
             <div className="flex items-center gap-2">
               <span className="h-2 w-2 rounded-full bg-accent shrink-0" />
-              <div className="font-semibold text-xs text-text truncate">Smart Farming</div>
+              <div className="font-semibold text-xs text-text truncate">{APP_NAME}</div>
             </div>
           )}
           <button
             type="button"
             onClick={toggleCollapsed}
-            className="p-1 rounded-md text-muted hover:text-text hover:bg-surface-2 transition-colors mx-auto"
+            className={cn(
+              "p-1 rounded-md text-muted hover:text-text hover:bg-surface-2 transition-colors",
+              collapsed && "mx-auto"
+            )}
             title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             aria-label="Toggle sidebar"
           >
@@ -197,11 +199,11 @@ export const Layout: React.FC = () => {
         </div>
       </aside>
 
-      {/* Main Content Column (max 880px) */}
-      <main className="flex-1 p-4 md:p-8 lg:p-10 overflow-y-auto">
-        <div className="w-full max-w-[880px] animate-slide-up">
+      {/* Main content column */}
+      <main className="flex-1 min-w-0 p-4 md:p-8 lg:p-10 overflow-y-auto">
+        <div className="w-full max-w-[880px] mx-auto animate-slide-up">
           {backendDown && (
-            <Banner type="error" title="Backend unreachable" message={errorMessage(healthError)} className="mb-6" />
+            <Banner type="error" title="No connection" message={errorMessage(healthError)} className="mb-6" />
           )}
           <Outlet />
         </div>

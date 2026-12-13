@@ -1,3 +1,6 @@
+// Theme colours are CSS variables; color-mix keeps opacity modifiers such as bg-background/80 working.
+const color = (name) => `color-mix(in srgb, var(${name}) calc(<alpha-value> * 100%), transparent)`;
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
@@ -5,26 +8,26 @@ export default {
   theme: {
     extend: {
       colors: {
-        background: "var(--color-bg)",
-        surface: "var(--color-surface)",
-        "surface-2": "var(--color-surface-2)",
-        border: "var(--color-border)",
-        "border-strong": "var(--color-border-strong)",
-        text: "var(--color-text)",
-        muted: "var(--color-muted)",
-        accent: "var(--color-accent)",
-        "accent-strong": "var(--color-accent-strong)",
-        "accent-deep": "var(--color-accent-deep)",
-        "on-accent": "var(--color-on-accent)",
-        warning: "var(--color-warning)",
-        "warning-bg": "var(--color-warning-bg)",
-        error: "var(--color-error)",
-        "error-bg": "var(--color-error-bg)",
-        success: "var(--color-success)",
-        "tool-crop": "var(--tool-crop)",
-        "tool-disease": "var(--tool-disease)",
-        "tool-yield": "var(--tool-yield)",
-        "tool-fertilizer": "var(--tool-fertilizer)",
+        background: color("--color-bg"),
+        surface: color("--color-surface"),
+        "surface-2": color("--color-surface-2"),
+        border: color("--color-border"),
+        "border-strong": color("--color-border-strong"),
+        text: color("--color-text"),
+        muted: color("--color-muted"),
+        accent: color("--color-accent"),
+        "accent-strong": color("--color-accent-strong"),
+        "accent-deep": color("--color-accent-deep"),
+        "on-accent": color("--color-on-accent"),
+        warning: color("--color-warning"),
+        "warning-bg": color("--color-warning-bg"),
+        error: color("--color-error"),
+        "error-bg": color("--color-error-bg"),
+        success: color("--color-success"),
+        "tool-crop": color("--tool-crop"),
+        "tool-disease": color("--tool-disease"),
+        "tool-yield": color("--tool-yield"),
+        "tool-fertilizer": color("--tool-fertilizer"),
       },
       borderRadius: {
         DEFAULT: "8px",
