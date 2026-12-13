@@ -120,12 +120,13 @@ def export_fertilizer_artifacts(
     # 7. Metadata
     metadata = {
         "model_name": chosen_model_name,
+        "artifact_version": "1.0.0",
         "run_mode": run_mode,
         "train_row_count": train_row_count,
         "export_timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "git_commit": get_git_commit_hash(),
         "seed": seed,
-        "libraries": lib_versions,
+        "library_versions": lib_versions,
         "dataset_characteristics": {
             "num_samples": 99,
             "num_classes": len(classes),
