@@ -68,7 +68,11 @@ class ModelInfo:
         except (OSError, ValueError) as e:
             logger.warning("Invalid metadata.json for %s: %s", self.key, e)
             return
-        self.version = str(self.metadata.get("artifact_version", "unknown"))
+        # Colab disease exports have no artifact_version; identify them by the training commit instead.
+        commit = str(self.metadata.get("git_commit") or "")
+        self.version = str(
+            self.metadata.get("artifact_version") or (f"git-{commit[:7]}" if len(commit) == 40 else "unknown")
+        )
         self.run_mode = str(self.metadata.get("run_mode", "full"))
         self.algorithm = self.metadata.get("model_name") or self.metadata.get("architecture")
         self.training_date = (
@@ -169,7 +173,8 @@ class ModelRegistry:
         predictor = PlantDiseasePredictor(path)
         if predictor.model is None:
             raise RuntimeError("TensorFlow is not installed, so the Keras model cannot be loaded.")
-        predictor.predict(np.zeros((224, 224, 3), dtype=np.uint8), top_k=3, return_gradcam=False)
+        # return_gradcam=True also compiles the Grad-CAM graph, so the first user does not wait for it.
+        predictor.predict(np.zeros((224, 224, 3), dtype=np.uint8), top_k=3, return_gradcam=True)
         return predictor
 
     def get_model(self, key: str) -> Optional[ModelInfo]:

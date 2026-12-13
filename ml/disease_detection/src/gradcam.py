@@ -1,5 +1,6 @@
 import logging
-from typing import Any, Optional, Tuple
+import weakref
+from typing import Any, Dict, Optional, Tuple
 import matplotlib.cm as cm
 import numpy as np
 
@@ -46,6 +47,64 @@ def find_target_conv_layer(model: Any) -> Tuple[Any, str]:
     raise ValueError(f"Could not automatically locate a 4D convolutional feature map layer in model: {model.name}")
 
 
+def _linear_head(layer: Any, x: Any) -> Any:
+    """Apply the last layer without its softmax.
+
+    The gradient of a softmax output is p * (1 - p), which is exactly 0 for a confident
+    prediction (p = 1.0) and would leave the heatmap blank; the gradient of the logit is not.
+    """
+    if not isinstance(layer, tf.keras.layers.Dense) or layer.get_config().get("activation") != "softmax":
+        return layer(x)
+    logits = tf.keras.layers.Dense(layer.units, use_bias=layer.use_bias, dtype="float32", name="gradcam_logits")
+    out = logits(x)
+    logits.set_weights(layer.get_weights())
+    return out
+
+
+def _build_grad_fn(model: Any, conv_layer_name: Optional[str]) -> Any:
+    """Compile fn(images, class_idx) -> (conv feature map, d logit / d feature map)."""
+    submodel, found_layer_name = find_target_conv_layer(model)
+    layer_name = conv_layer_name or found_layer_name
+    layers = [l for l in model.layers if not isinstance(l, tf.keras.layers.InputLayer)]
+
+    if submodel is not model:
+        # Nested submodel architecture (e.g. transfer learning backbone)
+        sub_extractor = tf.keras.models.Model(
+            inputs=submodel.inputs,
+            outputs=[submodel.get_layer(layer_name).output, submodel.output],
+        )
+        split = next(i for i, l in enumerate(layers) if l is submodel)
+        x = model.inputs[0]
+        for layer in layers[:split]:
+            x = layer(x)
+        conv_out, x = sub_extractor(x)
+        head = layers[split + 1:]
+        for layer in head[:-1]:
+            x = layer(x)
+        scores = _linear_head(head[-1], x) if head else x
+    else:
+        # Flat model architecture
+        conv_out = model.get_layer(layer_name).output
+        scores = _linear_head(layers[-1], layers[-1].input)
+
+    grad_model = tf.keras.models.Model(inputs=model.inputs[0], outputs=[conv_out, scores])
+
+    @tf.function(reduce_retracing=True)
+    def grad_fn(images: Any, class_idx: Any) -> Tuple[Any, Any]:
+        with tf.GradientTape() as tape:
+            # training=False is required: Keras 3 augmentation layers default to training=True
+            # and would explain a randomly flipped/rotated copy of the photo.
+            conv_outputs, class_scores = grad_model(images, training=False)
+            score = tf.gather(class_scores, class_idx, axis=1)
+        return tf.cast(conv_outputs, tf.float32), tf.cast(tape.gradient(score, conv_outputs), tf.float32)
+
+    return grad_fn
+
+
+# Building and tracing the gradient graph takes seconds, so do it once per model.
+_grad_fns: "weakref.WeakKeyDictionary[Any, Dict[Optional[str], Any]]" = weakref.WeakKeyDictionary()
+
+
 def generate_gradcam_heatmap(
     model: Any,
     img_array: np.ndarray,
@@ -60,66 +119,16 @@ def generate_gradcam_heatmap(
     if not HAS_TF:
         raise ImportError("TensorFlow required to compute Grad-CAM heatmaps.")
 
-    if img_array.ndim == 3:
-        img_tensor = np.expand_dims(img_array, axis=0)
-    else:
-        img_tensor = img_array
+    img_tensor = np.expand_dims(img_array, axis=0) if img_array.ndim == 3 else img_array
+    img_tensor = tf.convert_to_tensor(img_tensor, dtype=tf.float32)
+    if target_class_idx is None:
+        target_class_idx = int(np.argmax(model(img_tensor, training=False)[0]))
 
-    # Build gradient model mapping input to target conv output and final predictions
-    submodel, found_layer_name = find_target_conv_layer(model)
-    layer_name = conv_layer_name or found_layer_name
+    per_model = _grad_fns.setdefault(model, {})
+    if conv_layer_name not in per_model:
+        per_model[conv_layer_name] = _build_grad_fn(model, conv_layer_name)
+    conv_outputs, grads = per_model[conv_layer_name](img_tensor, tf.constant(target_class_idx, tf.int32))
 
-    if submodel != model and hasattr(submodel, "get_layer"):
-        # Nested submodel architecture (e.g. transfer learning backbone)
-        target_sublayer = submodel.get_layer(layer_name)
-        sub_extractor = tf.keras.models.Model(
-            inputs=submodel.inputs,
-            outputs=[target_sublayer.output, submodel.output]
-        )
-
-        # Trace from outer model inputs through layers prior to submodel
-        x = model.inputs[0] if isinstance(model.inputs, list) else model.inputs
-        for layer in model.layers:
-            if layer == submodel:
-                break
-            if isinstance(layer, (tf.keras.layers.InputLayer,)):
-                continue
-            x = layer(x)
-
-        conv_out, sub_out = sub_extractor(x)
-
-        # Trace through downstream head layers
-        head_out = sub_out
-        passed_submodel = False
-        for layer in model.layers:
-            if passed_submodel:
-                if isinstance(layer, (tf.keras.layers.InputLayer,)):
-                    continue
-                head_out = layer(head_out)
-            elif layer == submodel:
-                passed_submodel = True
-
-        grad_model = tf.keras.models.Model(
-            inputs=model.inputs,
-            outputs=[conv_out, head_out],
-        )
-    else:
-        # Flat model architecture
-        target_layer = model.get_layer(layer_name)
-        grad_model = tf.keras.models.Model(
-            inputs=model.inputs,
-            outputs=[target_layer.output, model.output],
-        )
-
-    with tf.GradientTape() as tape:
-        inputs_cast = tf.cast(img_tensor, tf.float32)
-        conv_outputs, predictions = grad_model(inputs_cast)
-        if target_class_idx is None:
-            target_class_idx = tf.argmax(predictions[0])
-        loss = predictions[:, target_class_idx]
-
-    # Compute gradients of class score with respect to feature map
-    grads = tape.gradient(loss, conv_outputs)
     # Global average pooling of gradients gives feature map importance weights
     pooled_grads = tf.reduce_mean(grads, axis=(0, 1, 2))
 

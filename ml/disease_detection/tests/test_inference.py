@@ -26,8 +26,8 @@ def test_artifacts_existence():
 
     assert (ARTIFACTS_DIR / "class_names.json").exists(), "Missing class_names.json"
     assert (ARTIFACTS_DIR / "metadata.json").exists(), "Missing metadata.json"
-    assert (ARTIFACTS_DIR / "inference.py").exists(), "Missing inference.py in artifacts"
-    assert (ARTIFACTS_DIR / "sample_predictions.json").exists(), "Missing sample_predictions.json"
+    # The app uses the repo's inference.py and gradcam.py; the copies Colab exports are not needed here.
+    assert (ARTIFACTS_DIR / "disease_model.keras").stat().st_size > 0, "Empty disease_model.keras"
 
 
 def test_metadata_structure():
