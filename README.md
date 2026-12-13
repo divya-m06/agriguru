@@ -5,7 +5,7 @@ A web app with four farming models:
 | Page | Model | Input → output |
 |---|---|---|
 | Crop | crop recommendation | soil N, P, K, pH, temperature, humidity, rainfall → top 3 crops |
-| Disease | leaf disease detection | leaf photo → top 3 diseases, calibrated confidence, "uncertain" flag, Grad-CAM heat map |
+| Disease | leaf disease detection | leaf photo → top 3 diseases, Grad-CAM heat map; photos that do not look like a leaf are refused |
 | Yield | crop yield forecast | crop, year, rainfall, pesticides, temperature, optional country → yield in t/ha and hg/ha with a 10–90 % range |
 | Fertilizer | fertilizer recommendation | temperature, humidity, moisture, soil and crop type, N, K, P → top 3 fertilizers |
 

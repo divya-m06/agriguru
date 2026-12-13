@@ -89,7 +89,7 @@ The other models follow the same path:
 |---|---|---|---|---|
 | YieldPage | `POST /predict/yield` | `yield_.py` → `yield_service.py` | `ml/yield_prediction/inference.py` | with-country model when the country is known, else `variant_a/` |
 | FertilizerPage | `POST /predict/fertilizer` | `fertilizer.py` → `fertilizer_service.py` | `ml/fertilizer_recommendation/inference.py` | soil/crop matched to the artifact categories |
-| DiseasePage | `POST /predict/disease` | `disease.py` → `disease_service.py` | `ml/disease_detection/src/inference.py` + `gradcam.py` | Pillow validation and EXIF fix first; one prediction at a time (lock) |
+| DiseasePage | `POST /predict/disease` | `disease.py` → `disease_service.py` | `ml/disease_detection/src/inference.py`, `validity.py`, `gradcam.py` | Pillow validation and EXIF fix, then leaf-photo checks (`docs/DISEASE_VALIDITY.md`); one prediction at a time (lock) |
 | HistoryPage, Overview | `GET /history`, `DELETE /history/{id}` | `history.py` | — | |
 | all pages | `GET /health`, `/models`, `/meta/options` | `health.py`, `meta.py` → `meta_service.py` | — | ranges and categories read from the artifacts |
 
@@ -105,7 +105,7 @@ All under `/api/v1`; see `docs/api.md` for the request/response bodies.
 | POST | `/predict/crop` | crop ranking (top 3) |
 | POST | `/predict/yield` | yield in t/ha and hg/ha, interval, variant used |
 | POST | `/predict/fertilizer` | fertilizer ranking (top 3) |
-| POST | `/predict/disease?gradcam=true\|false` | multipart image → top 3, calibrated confidence, uncertain flag, Grad-CAM PNG |
+| POST | `/predict/disease?gradcam=true\|false` | multipart image → status (`ok` / `uncertain` / `rejected`), top 3, Grad-CAM PNG |
 | GET | `/history?model=&limit=&offset=` | saved predictions, newest first |
 | DELETE | `/history/{id}` | delete one record |
 
@@ -120,6 +120,8 @@ Backend (`.env` in the repository root; relative paths are resolved from the roo
 | `DATABASE_URL` | `sqlite:///backend/data/app.db` | history database |
 | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | comma-separated or JSON list |
 | `MAX_UPLOAD_MB` | `8` | leaf-photo size limit |
+| `DISEASE_VALIDITY__<NAME>` | see `docs/api.md` | one threshold of the leaf-photo checks |
+| `LEAF_GATE`, `LEAF_GATE_DIR` | `off`, `artifacts/clip_leaf_gate` | optional CLIP check (`docs/DISEASE_VALIDITY.md`) |
 
 Frontend: `VITE_API_URL` (optional; default `/api/v1` through the Vite proxy).
 

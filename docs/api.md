@@ -5,7 +5,7 @@ Interactive docs: `http://127.0.0.1:8000/docs`.
 
 Every example below is a **real response captured from the backend** on the development machine
 (artifacts in `artifacts/`, yield model = the quick run in `artifacts/yield_prediction_quick`).
-The disease example is the trained EfficientNetB0 model on a PlantVillage photo of a tomato leaf.
+The disease examples come from the trained EfficientNetB0 model: a PlantVillage photo of a strawberry leaf and a photo of an aeroplane.
 
 ## Conventions
 
@@ -40,7 +40,7 @@ Every 4xx/5xx response, unknown routes included, has this shape and never contai
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `empty_file`, `invalid_dimensions` | empty upload; image side under 32 px or over 8192 px |
+| 400 | `empty_file`, `invalid_dimensions` | empty upload; image side over 8192 px |
 | 404 | `not_found` | unknown history id or route |
 | 405 | `method_not_allowed` | wrong HTTP method |
 | 413 | `file_too_large` | upload larger than `MAX_UPLOAD_MB` (default 8) |
@@ -92,7 +92,9 @@ Every 4xx/5xx response, unknown routes included, has this shape and never contai
       "run_mode": "full",
       "error": null,
       "load_seconds": 35.67,
-      "details": {}
+      "details": {
+        "leaf_gate": "off"
+      }
     }
   }
 }
@@ -770,50 +772,100 @@ spelling is echoed in `inputs`).
 
 `multipart/form-data` with one field, `file` (JPEG, PNG or WEBP; MPO phone JPEGs are accepted). The server reads at most
 `MAX_UPLOAD_MB` + 1 bytes, verifies the real content with Pillow, applies the EXIF orientation and runs the model under a lock.
-`confidence` is temperature-calibrated when `calibrated` is true. When `uncertain` is true
-(`confidence < uncertainty_threshold`), the result must not be presented as a diagnosis.
-The model always picks one of its 38 leaf classes and **does not detect photos that are not leaves**: `uncertain` catches
-some of them, but random noise (0.91) and a plain blue image (0.98) were returned as confident results.
+`status` says how to use the answer:
+
+| `status` | Meaning | Result fields |
+|---|---|---|
+| `ok` | usable suggestion; `reason` and `message` are null | filled |
+| `uncertain` | show it only as a guess (`uncertain` is true) | filled |
+| `rejected` | the photo is unusable or does not look like a leaf | `predicted_*`, `confidence` and `gradcam_base64` are null, `top_predictions` is empty |
+
+`reason` is a code for programs and `message` the same in plain words:
+
+| `status` | `reason` |
+|---|---|
+| `rejected` | `image_too_small`, `image_too_dark`, `image_too_bright`, `image_too_uniform`, `image_too_blurry`, `image_too_noisy`, `not_leaf_like` |
+| `uncertain` | `low_confidence`, `unfamiliar_image`, `few_leaf_colours` |
+
+Rejected photos are answered with HTTP 200 and are **not saved in the history**, because nothing was predicted.
+
+Default thresholds (override in `.env` as `DISEASE_VALIDITY__<NAME>`; reasoning and measured error rates in
+[DISEASE_VALIDITY.md](DISEASE_VALIDITY.md)):
+
+| Name | Value | Name | Value |
+|---|---|---|---|
+| `MIN_SIDE_PX` | 64 | `MIN_GREEN_FRACTION` | 0.10 |
+| `MAX_DARK_FRACTION` | 0.95 | `REJECT_BELOW_ENERGY` | 7 |
+| `MAX_BRIGHT_FRACTION` | 0.95 | `REJECT_BELOW_ENERGY_IF_NOT_GREEN` | 24 |
+| `MIN_CONTRAST` | 10 | `UNCERTAIN_BELOW_ENERGY` | 14 |
+| `MIN_SHARPNESS` | 4 | `MIN_MARGIN`, `MAX_ENTROPY` | 0, infinity (off) |
+| `MIN_SMOOTHNESS` | 0.60 | `MIN_LEAF_PROBABILITY` (only with `LEAF_GATE=clip`) | 0.5 |
+
+`uncertainty_threshold` (0.65) comes from the model's `metadata.json`. The checks are not perfect: grass, and animals or
+people on grass, can still get a confident result. `confidence` is temperature-calibrated when `calibrated` is true.
 `gradcam_base64` is a PNG (no `data:` prefix) resized to the photo's aspect ratio so it lines up with the original.
 
-200 (base64 truncated):
+200, `ok` (base64 truncated):
 
 ```json
 {
-  "predicted_crop": "Tomato",
-  "predicted_disease": "Tomato Yellow Leaf Curl Virus",
-  "predicted_class": "Tomato___Tomato_Yellow_Leaf_Curl_Virus",
-  "confidence": 0.9683,
+  "status": "ok",
+  "reason": null,
+  "message": null,
+  "predicted_crop": "Strawberry",
+  "predicted_disease": "Leaf scorch",
+  "predicted_class": "Strawberry___Leaf_scorch",
+  "confidence": 1.0,
   "uncertain": false,
   "uncertainty_threshold": 0.65,
   "calibrated": false,
   "top_predictions": [
     {
-      "class_index": 35,
-      "class_label": "Tomato___Tomato_Yellow_Leaf_Curl_Virus",
-      "crop_name": "Tomato",
-      "disease_name": "Tomato Yellow Leaf Curl Virus",
-      "confidence": 0.9683,
-      "percentage": "96.8%"
+      "class_index": 26,
+      "class_label": "Strawberry___Leaf_scorch",
+      "crop_name": "Strawberry",
+      "disease_name": "Leaf scorch",
+      "confidence": 1.0,
+      "percentage": "100.0%"
     },
     {
-      "class_index": 18,
-      "class_label": "Pepper,_bell___Bacterial_spot",
-      "crop_name": "Pepper, bell",
-      "disease_name": "Bacterial spot",
-      "confidence": 0.0119,
-      "percentage": "1.2%"
+      "class_index": 20,
+      "class_label": "Potato___Early_blight",
+      "crop_name": "Potato",
+      "disease_name": "Early blight",
+      "confidence": 0.0,
+      "percentage": "0.0%"
     },
     {
-      "class_index": 32,
-      "class_label": "Tomato___Septoria_leaf_spot",
+      "class_index": 37,
+      "class_label": "Tomato___healthy",
       "crop_name": "Tomato",
-      "disease_name": "Septoria leaf spot",
-      "confidence": 0.0062,
-      "percentage": "0.6%"
+      "disease_name": "healthy",
+      "confidence": 0.0,
+      "percentage": "0.0%"
     }
   ],
   "gradcam_base64": "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAIAAADT...(truncated)",
+  "note": "Trained on laboratory photos of single leaves on plain backgrounds (PlantVillage). Accuracy on field photos with shadows, soil or several leaves can be much lower."
+}
+```
+
+200, `rejected`:
+
+```json
+{
+  "status": "rejected",
+  "reason": "not_leaf_like",
+  "message": "This doesn't look like a plant leaf, so no disease was suggested.",
+  "predicted_crop": null,
+  "predicted_disease": null,
+  "predicted_class": null,
+  "confidence": null,
+  "uncertain": false,
+  "uncertainty_threshold": 0.65,
+  "calibrated": false,
+  "top_predictions": [],
+  "gradcam_base64": null,
   "note": "Trained on laboratory photos of single leaves on plain backgrounds (PlantVillage). Accuracy on field photos with shadows, soil or several leaves can be much lower."
 }
 ```
@@ -858,47 +910,50 @@ some of them, but random noise (0.91) and a plain blue image (0.98) were returne
 {
   "items": [
     {
-      "id": 49,
-      "created_at": "2026-12-13T13:45:22.237543+00:00",
+      "id": 2,
+      "created_at": "2026-12-13T14:44:45.068897+00:00",
       "model": "disease_detection",
       "input": {
-        "filename": "leaf.jpg",
+        "filename": "field.jpg",
         "content_type": "image/jpeg",
-        "size_bytes": 16206,
+        "size_bytes": 805641,
         "gradcam": true
       },
       "output": {
-        "predicted_crop": "Tomato",
-        "predicted_disease": "Tomato Yellow Leaf Curl Virus",
-        "predicted_class": "Tomato___Tomato_Yellow_Leaf_Curl_Virus",
-        "confidence": 0.9683,
-        "uncertain": false,
+        "status": "uncertain",
+        "reason": "low_confidence",
+        "message": "The model is not sure which disease this is.",
+        "predicted_crop": "Cherry (including sour)",
+        "predicted_disease": "Powdery mildew",
+        "predicted_class": "Cherry_(including_sour)___Powdery_mildew",
+        "confidence": 0.6064,
+        "uncertain": true,
         "uncertainty_threshold": 0.65,
         "calibrated": false,
         "top_predictions": [
           {
-            "class_index": 35,
-            "class_label": "Tomato___Tomato_Yellow_Leaf_Curl_Virus",
-            "crop_name": "Tomato",
-            "disease_name": "Tomato Yellow Leaf Curl Virus",
-            "confidence": 0.9683,
-            "percentage": "96.8%"
+            "class_index": 5,
+            "class_label": "Cherry_(including_sour)___Powdery_mildew",
+            "crop_name": "Cherry (including sour)",
+            "disease_name": "Powdery mildew",
+            "confidence": 0.6064,
+            "percentage": "60.6%"
           },
           {
-            "class_index": 18,
-            "class_label": "Pepper,_bell___Bacterial_spot",
-            "crop_name": "Pepper, bell",
-            "disease_name": "Bacterial spot",
-            "confidence": 0.0119,
-            "percentage": "1.2%"
+            "class_index": 30,
+            "class_label": "Tomato___Late_blight",
+            "crop_name": "Tomato",
+            "disease_name": "Late blight",
+            "confidence": 0.3265,
+            "percentage": "32.7%"
           },
           {
-            "class_index": 32,
-            "class_label": "Tomato___Septoria_leaf_spot",
-            "crop_name": "Tomato",
-            "disease_name": "Septoria leaf spot",
-            "confidence": 0.0062,
-            "percentage": "0.6%"
+            "class_index": 20,
+            "class_label": "Potato___Early_blight",
+            "crop_name": "Potato",
+            "disease_name": "Early blight",
+            "confidence": 0.0361,
+            "percentage": "3.6%"
           }
         ],
         "note": "Trained on laboratory photos of single leaves on plain backgrounds (PlantVillage). Accuracy on field photos with shadows, soil or several leaves can be much lower."
@@ -906,7 +961,7 @@ some of them, but random noise (0.91) and a plain blue image (0.98) were returne
       "model_version": "git-79a794b"
     }
   ],
-  "total": 49,
+  "total": 2,
   "limit": 1,
   "offset": 0
 }
