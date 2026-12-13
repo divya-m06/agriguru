@@ -22,7 +22,7 @@ const TOOLS = [
     icon: ScanEye,
     dotColor: "var(--tool-disease)",
     stat: (o?: MetaOptionsResponse) =>
-      o?.disease_detection.num_classes ? `${o.disease_detection.num_classes} leaf classes • uncertainty flag` : "Uncertainty flag • Grad-CAM",
+      o?.disease_detection.num_classes ? `${o.disease_detection.num_classes} leaf classes • photo check` : "Photo check • Grad-CAM",
   },
   {
     path: "/yield",
@@ -225,7 +225,7 @@ export const OverviewPage: React.FC = () => {
                   topResult = String(item.output.top_fertilizer || "—");
                 } else if (item.model === "disease_detection") {
                   topResult = item.output.uncertain
-                    ? `Uncertain — possibly ${item.output.predicted_disease}`
+                    ? `Not sure — possibly ${item.output.predicted_disease}`
                     : `${item.output.predicted_crop} — ${item.output.predicted_disease}`;
                 }
 

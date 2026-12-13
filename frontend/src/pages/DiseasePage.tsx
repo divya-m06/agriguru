@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy } from "lucide-react";
+import { Copy, Info } from "lucide-react";
 import { api, errorMessage } from "../api/client";
 import { ApiError, DiseasePredictResponse } from "../api/types";
 import { PageHeader } from "../components/PageHeader";
@@ -14,6 +14,7 @@ import { Skeleton } from "../components/Skeleton";
 import { ModelStatusBanner } from "../components/ModelStatus";
 import { useToast } from "../components/Toast";
 import { useModelStatus } from "../lib/useModelStatus";
+import { diseaseCopyText, diseaseNotice, diseaseToast } from "../lib/disease";
 
 const DEFAULT_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
@@ -49,8 +50,8 @@ export const DiseasePage: React.FC = () => {
     onMutate: () => setResult(null),
     onSuccess: (data) => {
       setResult(data);
-      showSuccess(data.uncertain ? "Analysis finished: uncertain result" : `Analysis finished: ${data.predicted_disease}`);
-      queryClient.invalidateQueries({ queryKey: ["history"] });
+      showSuccess(diseaseToast(data));
+      if (data.status !== "rejected") queryClient.invalidateQueries({ queryKey: ["history"] }); // rejected photos are not saved
     },
   });
 
@@ -78,13 +79,10 @@ export const DiseasePage: React.FC = () => {
 
   const copyResult = () => {
     if (!result) return;
-    const text = result.uncertain
-      ? `Disease detection: uncertain (${(result.confidence * 100).toFixed(1)}%), possibly ${result.predicted_crop} — ${result.predicted_disease}`
-      : `Disease detection: ${result.predicted_crop} — ${result.predicted_disease} (${(result.confidence * 100).toFixed(1)}%)`;
-    navigator.clipboard.writeText(text).then(() => showSuccess("Result copied to clipboard")).catch(() => undefined);
+    navigator.clipboard.writeText(diseaseCopyText(result)).then(() => showSuccess("Result copied to clipboard")).catch(() => undefined);
   };
 
-  const threshold = result ? Math.round(result.uncertainty_threshold * 100) : 65;
+  const notice = result && diseaseNotice(result);
 
   return (
     <div>
@@ -156,42 +154,53 @@ export const DiseasePage: React.FC = () => {
       <section aria-live="polite" className="mt-8">
         {result && !mutation.isPending && (
           <div className="rounded-card border border-border bg-surface p-5 animate-slide-up shadow-sm space-y-6">
-            {result.uncertain && (
-              <Banner
-                type="warning"
-                title="Uncertain result — do not rely on it"
-                message={`The model's confidence (${(result.confidence * 100).toFixed(1)}%) is below ${threshold}%. Retake a sharp, close photo of one leaf in even daylight, or ask an expert.`}
-              />
-            )}
-
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border pb-4">
-              <div>
-                <span className="text-xs text-muted block mb-1 font-medium">
-                  {result.uncertain ? "Uncertain — possibly" : "Most likely"}
-                </span>
-                <div className="flex items-baseline gap-2 flex-wrap">
-                  <span className={result.uncertain ? "text-xl sm:text-2xl font-semibold text-muted" : "text-2xl sm:text-3xl font-semibold text-text"}>
-                    {result.predicted_crop}
-                  </span>
-                  <span className="text-lg sm:text-xl text-muted font-normal">— {result.predicted_disease}</span>
+            {notice && (
+              <div className="rounded-md border border-border bg-surface-2 p-4 flex items-start gap-3">
+                <Info className="h-4 w-4 text-accent shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="min-w-0">
+                  <h2 className="text-sm font-semibold text-text">{notice.title}</h2>
+                  <p className="text-xs text-muted leading-relaxed mt-1">{notice.message}</p>
+                  <ul className="list-disc pl-4 mt-2 space-y-1 text-xs text-muted leading-relaxed">
+                    {notice.tips.map((tip) => (
+                      <li key={tip}>{tip}</li>
+                    ))}
+                  </ul>
                 </div>
               </div>
-              <ConfidenceRing
-                percentage={result.confidence * 100}
-                label={result.calibrated ? "Calibrated confidence" : "Confidence"}
-              />
-            </div>
+            )}
 
-            <div>
-              <div className="text-xs text-muted font-medium mb-3">Top 3 candidates</div>
-              <ResultBars
-                items={result.top_predictions.map((p) => ({
-                  label: `${p.crop_name} — ${p.disease_name}`,
-                  probability: p.confidence,
-                  percentage: p.percentage,
-                }))}
-              />
-            </div>
+            {result.status !== "rejected" && (
+              <>
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border pb-4">
+                  <div>
+                    <span className="text-xs text-muted block mb-1 font-medium">
+                      {result.uncertain ? "Not sure — possibly" : "Most likely"}
+                    </span>
+                    <div className="flex items-baseline gap-2 flex-wrap">
+                      <span className={result.uncertain ? "text-xl sm:text-2xl font-semibold text-muted" : "text-2xl sm:text-3xl font-semibold text-text"}>
+                        {result.predicted_crop}
+                      </span>
+                      <span className="text-lg sm:text-xl text-muted font-normal">— {result.predicted_disease}</span>
+                    </div>
+                  </div>
+                  <ConfidenceRing
+                    percentage={result.confidence * 100}
+                    label={result.calibrated ? "Calibrated confidence" : "Confidence"}
+                  />
+                </div>
+
+                <div>
+                  <div className="text-xs text-muted font-medium mb-3">Top 3 candidates</div>
+                  <ResultBars
+                    items={result.top_predictions.map((p) => ({
+                      label: `${p.crop_name} — ${p.disease_name}`,
+                      probability: p.confidence,
+                      percentage: p.percentage,
+                    }))}
+                  />
+                </div>
+              </>
+            )}
 
             {result.gradcam_base64 && previewUrl && (
               <div className="border-t border-border pt-5">

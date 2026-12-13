@@ -43,7 +43,7 @@ function summarize(item: HistoryItem): string {
     case "fertilizer_recommendation":
       return String(out.top_fertilizer ?? "—");
     case "disease_detection":
-      return out.uncertain ? `Uncertain (${String(out.predicted_disease ?? "")})` : String(out.predicted_disease ?? "—");
+      return out.uncertain ? `Not sure (${String(out.predicted_disease ?? "")})` : String(out.predicted_disease ?? "—");
     default:
       return "—";
   }

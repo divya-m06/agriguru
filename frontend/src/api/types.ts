@@ -172,11 +172,7 @@ export interface DiseasePredictionItem {
   percentage: string;
 }
 
-export interface DiseasePredictResponse {
-  predicted_crop: string;
-  predicted_disease: string;
-  predicted_class: string;
-  confidence: number;
+interface DiseaseResponseBase {
   uncertain: boolean;
   uncertainty_threshold: number;
   calibrated: boolean;
@@ -184,6 +180,30 @@ export interface DiseasePredictResponse {
   gradcam_base64: string | null;
   note: string;
 }
+
+/** A suggestion; with status "uncertain" it must be shown as a guess. */
+export interface DiseaseResult extends DiseaseResponseBase {
+  status: "ok" | "uncertain";
+  reason: string | null;
+  message: string | null;
+  predicted_crop: string;
+  predicted_disease: string;
+  predicted_class: string;
+  confidence: number;
+}
+
+/** The photo is unusable or does not look like a leaf: there is no suggestion. */
+export interface DiseaseRejection extends DiseaseResponseBase {
+  status: "rejected";
+  reason: string;
+  message: string;
+  predicted_crop: null;
+  predicted_disease: null;
+  predicted_class: null;
+  confidence: null;
+}
+
+export type DiseasePredictResponse = DiseaseResult | DiseaseRejection;
 
 export interface HistoryItem {
   id: number;
