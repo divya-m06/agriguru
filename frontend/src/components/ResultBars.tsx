@@ -58,7 +58,8 @@ export const ResultBars: React.FC<ResultBarsProps> = ({ items, className }) => {
               <div
                 className={cn(
                   "h-full rounded-full origin-left",
-                  isTop ? "bg-accent" : "bg-muted/40"
+                  // Not bg-muted/40: Tailwind cannot add alpha to a var() colour and drops the class.
+                  isTop ? "bg-accent" : "bg-muted opacity-40"
                 )}
                 style={{
                   transform: mounted ? `scaleX(${widthRatio})` : "scaleX(0)",
