@@ -59,13 +59,15 @@ Not tracked: `data/` (datasets), `artifacts/` (trained models), `reports/`, `cat
 
 State on the development machine (checked: all files non-empty, every `metadata.json` valid JSON):
 
-* `artifacts/yield_prediction/` is **empty**: the full training run crashed after the GroupKFold stage
-  (traceback in `reports/yield_prediction/console.log`). The quick run in `artifacts/yield_prediction_quick`
-  is complete and is used through `YIELD_MODEL_DIR=artifacts/yield_prediction_quick` in `.env`. Its 80 % interval
-  covers about 61–67 % of actual values on the data (below nominal; a quick-run limitation).
-* `artifacts/disease_detection/` **does not exist**: `disease_model.keras` was not found on this machine.
-  The backend starts without it: `/health` reports `degraded`, `/predict/disease` answers 503.
-  Copy the Colab output (the three files above) into `artifacts/disease_detection/` to enable it.
+* `artifacts/yield_prediction/` is **empty**: the full training run of 2026-11-12 never finished. It stalled because the
+  country encoder treated integer yields as classes (thousands of columns); this is fixed, and a full run should now take
+  minutes. Until then the quick run in `artifacts/yield_prediction_quick` is used through
+  `YIELD_MODEL_DIR=artifacts/yield_prediction_quick` in `.env`. Its 80 % interval covers about 61–67 % of actual values
+  on the data (below nominal; a quick-run limitation).
+  **To switch to the full model**, change that one line in `.env` to `YIELD_MODEL_DIR=artifacts/yield_prediction`
+  and restart the backend.
+* `artifacts/disease_detection/` holds the trained EfficientNetB0 (38 classes, test accuracy 97.4 %). Its metadata has no
+  version string, so the app reports the training commit (`git-79a794b`).
 * `artifacts/fertilizer_recommendation_quick` exists but is not used (the full run is).
 
 ## Data flow
@@ -134,11 +136,11 @@ The pickled scikit-learn models only load with the version they were saved with.
 | numpy | 2.4.6 | 2.4.6 | 2.4.6 |
 | xgboost / lightgbm | 3.2.0 / 4.7.0 | 3.2.0 / 4.7.0 | 3.2.0 / 4.7.0 |
 | catboost / optuna (yield) | 1.2.10 / 5.0.0 | 1.2.10 / not checked | 1.2.10 / 5.0.0 |
-| tensorflow | (disease metadata not available) | **missing** | 2.21.0 (Keras 3.16) |
+| tensorflow (disease) | 2.21.0, saved with Keras 3.13.2 on Python 3.13 | **missing** | 2.21.0 (Keras 3.16.0); loads correctly |
 | fastapi / sqlalchemy | — | 0.115.0 / **missing** | 0.167.0 / 2.1.10 |
 
-* Fertilizer `metadata.json` has no `library_versions` (and no `artifact_version`, so `/models` reports version
-  `unknown`); it loads and scores 100 % on its dataset under scikit-learn 1.9.1.
+* The fertilizer export had no `artifact_version` and stored its library versions under `libraries`;
+  `scripts/patch_fertilizer_metadata.py` added the missing keys. New exports write both.
 * The artifacts were trained on Windows 10 (build 19045); this machine runs Windows 11. No effect was observed.
 * Use `.venv` (`requirements.txt` pins exactly these versions); the global Python cannot load the models.
 

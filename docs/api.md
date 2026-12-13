@@ -5,8 +5,7 @@ Interactive docs: `http://127.0.0.1:8000/docs`.
 
 Every example below is a **real response captured from the backend** on the development machine
 (artifacts in `artifacts/`, yield model = the quick run in `artifacts/yield_prediction_quick`).
-The disease success example was produced with an **untrained stand-in model** of the same architecture,
-because the trained disease model was not available; its shape is exact, its labels and numbers are not meaningful.
+The disease example is the trained EfficientNetB0 model on a PlantVillage photo of a tomato leaf.
 
 ## Conventions
 
@@ -58,7 +57,7 @@ Every 4xx/5xx response, unknown routes included, has this shape and never contai
 
 ```json
 {
-  "status": "degraded",
+  "status": "ok",
   "app": "ok",
   "models": {
     "crop_recommendation": {
@@ -66,15 +65,15 @@ Every 4xx/5xx response, unknown routes included, has this shape and never contai
       "version": "1.0.0",
       "run_mode": "full",
       "error": null,
-      "load_seconds": 2.15,
+      "load_seconds": 4.23,
       "details": {}
     },
     "fertilizer_recommendation": {
       "loaded": true,
-      "version": "unknown",
+      "version": "1.0.0",
       "run_mode": "full",
       "error": null,
-      "load_seconds": 0.47,
+      "load_seconds": 0.91,
       "details": {}
     },
     "yield_prediction": {
@@ -82,17 +81,17 @@ Every 4xx/5xx response, unknown routes included, has this shape and never contai
       "version": "1.0.0",
       "run_mode": "quick",
       "error": null,
-      "load_seconds": 0.38,
+      "load_seconds": 0.8,
       "details": {
         "no_country_variant_loaded": true
       }
     },
     "disease_detection": {
-      "loaded": false,
-      "version": "unknown",
-      "run_mode": "unknown",
-      "error": "FileNotFoundError: disease_model.keras not found in artifacts\\disease_detection",
-      "load_seconds": 0.0,
+      "loaded": true,
+      "version": "git-79a794b",
+      "run_mode": "full",
+      "error": null,
+      "load_seconds": 35.67,
       "details": {}
     }
   }
@@ -501,7 +500,7 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
       "image/png",
       "image/webp"
     ],
-    "num_classes": 4
+    "num_classes": 38
   },
   "crop_names": {
     "Barley": "Barley",
@@ -773,46 +772,48 @@ spelling is echoed in `inputs`).
 `MAX_UPLOAD_MB` + 1 bytes, verifies the real content with Pillow, applies the EXIF orientation and runs the model under a lock.
 `confidence` is temperature-calibrated when `calibrated` is true. When `uncertain` is true
 (`confidence < uncertainty_threshold`), the result must not be presented as a diagnosis.
+The model always picks one of its 38 leaf classes and **does not detect photos that are not leaves**: `uncertain` catches
+some of them, but random noise (0.91) and a plain blue image (0.98) were returned as confident results.
 `gradcam_base64` is a PNG (no `data:` prefix) resized to the photo's aspect ratio so it lines up with the original.
 
-200 (**untrained stand-in model**: shape only; base64 truncated):
+200 (base64 truncated):
 
 ```json
 {
   "predicted_crop": "Tomato",
-  "predicted_disease": "d0",
-  "predicted_class": "Tomato___d0",
-  "confidence": 0.25,
-  "uncertain": true,
+  "predicted_disease": "Tomato Yellow Leaf Curl Virus",
+  "predicted_class": "Tomato___Tomato_Yellow_Leaf_Curl_Virus",
+  "confidence": 0.9683,
+  "uncertain": false,
   "uncertainty_threshold": 0.65,
-  "calibrated": true,
+  "calibrated": false,
   "top_predictions": [
     {
-      "class_index": 0,
-      "class_label": "Tomato___d0",
+      "class_index": 35,
+      "class_label": "Tomato___Tomato_Yellow_Leaf_Curl_Virus",
       "crop_name": "Tomato",
-      "disease_name": "d0",
-      "confidence": 0.25,
-      "percentage": "25.0%"
+      "disease_name": "Tomato Yellow Leaf Curl Virus",
+      "confidence": 0.9683,
+      "percentage": "96.8%"
     },
     {
-      "class_index": 2,
-      "class_label": "Tomato___d2",
-      "crop_name": "Tomato",
-      "disease_name": "d2",
-      "confidence": 0.25,
-      "percentage": "25.0%"
+      "class_index": 18,
+      "class_label": "Pepper,_bell___Bacterial_spot",
+      "crop_name": "Pepper, bell",
+      "disease_name": "Bacterial spot",
+      "confidence": 0.0119,
+      "percentage": "1.2%"
     },
     {
-      "class_index": 1,
-      "class_label": "Tomato___d1",
+      "class_index": 32,
+      "class_label": "Tomato___Septoria_leaf_spot",
       "crop_name": "Tomato",
-      "disease_name": "d1",
-      "confidence": 0.25,
-      "percentage": "25.0%"
+      "disease_name": "Septoria leaf spot",
+      "confidence": 0.0062,
+      "percentage": "0.6%"
     }
   ],
-  "gradcam_base64": "iVBORw0KGgoAAAANSUhEUgAAASwAAADICAIAAADd...(truncated)",
+  "gradcam_base64": "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAIAAADT...(truncated)",
   "note": "Trained on laboratory photos of single leaves on plain backgrounds (PlantVillage). Accuracy on field photos with shadows, soil or several leaves can be much lower."
 }
 ```
@@ -841,7 +842,7 @@ spelling is echoed in `inputs`).
 }
 ```
 
-503 when `artifacts/disease_detection/disease_model.keras` is missing (the state of the development machine):
+503 when `artifacts/disease_detection/disease_model.keras` is missing:
 
 ```json
 {"error": {"code": "model_unavailable", "message": "Model 'disease_detection' is currently unavailable: FileNotFoundError: disease_model.keras not found in artifacts\\disease_detection", "details": []}}
@@ -857,55 +858,55 @@ spelling is echoed in `inputs`).
 {
   "items": [
     {
-      "id": 5,
-      "created_at": "2026-12-11T07:01:35.170529+00:00",
+      "id": 49,
+      "created_at": "2026-12-13T13:45:22.237543+00:00",
       "model": "disease_detection",
       "input": {
         "filename": "leaf.jpg",
         "content_type": "image/jpeg",
-        "size_bytes": 1616,
+        "size_bytes": 16206,
         "gradcam": true
       },
       "output": {
         "predicted_crop": "Tomato",
-        "predicted_disease": "d0",
-        "predicted_class": "Tomato___d0",
-        "confidence": 0.25,
-        "uncertain": true,
+        "predicted_disease": "Tomato Yellow Leaf Curl Virus",
+        "predicted_class": "Tomato___Tomato_Yellow_Leaf_Curl_Virus",
+        "confidence": 0.9683,
+        "uncertain": false,
         "uncertainty_threshold": 0.65,
-        "calibrated": true,
+        "calibrated": false,
         "top_predictions": [
           {
-            "class_index": 0,
-            "class_label": "Tomato___d0",
+            "class_index": 35,
+            "class_label": "Tomato___Tomato_Yellow_Leaf_Curl_Virus",
             "crop_name": "Tomato",
-            "disease_name": "d0",
-            "confidence": 0.25,
-            "percentage": "25.0%"
+            "disease_name": "Tomato Yellow Leaf Curl Virus",
+            "confidence": 0.9683,
+            "percentage": "96.8%"
           },
           {
-            "class_index": 2,
-            "class_label": "Tomato___d2",
-            "crop_name": "Tomato",
-            "disease_name": "d2",
-            "confidence": 0.25,
-            "percentage": "25.0%"
+            "class_index": 18,
+            "class_label": "Pepper,_bell___Bacterial_spot",
+            "crop_name": "Pepper, bell",
+            "disease_name": "Bacterial spot",
+            "confidence": 0.0119,
+            "percentage": "1.2%"
           },
           {
-            "class_index": 1,
-            "class_label": "Tomato___d1",
+            "class_index": 32,
+            "class_label": "Tomato___Septoria_leaf_spot",
             "crop_name": "Tomato",
-            "disease_name": "d1",
-            "confidence": 0.25,
-            "percentage": "25.0%"
+            "disease_name": "Septoria leaf spot",
+            "confidence": 0.0062,
+            "percentage": "0.6%"
           }
         ],
         "note": "Trained on laboratory photos of single leaves on plain backgrounds (PlantVillage). Accuracy on field photos with shadows, soil or several leaves can be much lower."
       },
-      "model_version": "test"
+      "model_version": "git-79a794b"
     }
   ],
-  "total": 5,
+  "total": 49,
   "limit": 1,
   "offset": 0
 }
