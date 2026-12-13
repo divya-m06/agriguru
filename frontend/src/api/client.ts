@@ -26,7 +26,7 @@ function apiError(code: string, message: string, details: unknown[] = []): ApiEr
 
 const UNREACHABLE = apiError(
   "backend_unreachable",
-  "Cannot reach the backend API. Start it with: .\\.venv\\Scripts\\python.exe -m uvicorn app.main:app --app-dir backend --port 8000"
+  "The prediction service is not responding. Check that the backend is running, then try again."
 );
 
 export function isApiError(value: unknown): value is ApiError {
@@ -37,8 +37,7 @@ export function isApiError(value: unknown): value is ApiError {
 /** Human-readable message for anything a query or mutation can throw. */
 export function errorMessage(value: unknown): string {
   if (isApiError(value)) return value.error.message;
-  if (value instanceof Error) return value.message;
-  return "An unexpected error occurred.";
+  return "Something went wrong. Please try again.";
 }
 
 async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
@@ -49,7 +48,7 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
     response = await fetch(`${API_BASE_URL}${endpoint}`, { ...options, signal: controller.signal });
   } catch (err) {
     if ((err as Error)?.name === "AbortError") {
-      throw apiError("timeout", `The server did not answer within ${TIMEOUT_MS / 1000} seconds.`);
+      throw apiError("timeout", "The prediction took too long. Please try again.");
     }
     throw UNREACHABLE;
   } finally {
@@ -67,7 +66,7 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
   if (isApiError(body)) throw body;
   // The Vite proxy answers 5xx without a JSON body when the backend is down.
   if (response.status >= 500) throw UNREACHABLE;
-  throw apiError(`http_${response.status}`, `Request failed with status ${response.status}.`);
+  throw apiError(`http_${response.status}`, "The request could not be completed. Please try again.");
 }
 
 function postJson<T>(endpoint: string, payload: unknown): Promise<T> {

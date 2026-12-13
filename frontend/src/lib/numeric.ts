@@ -43,6 +43,17 @@ export function formatBound(x: number): string {
   return Number.isInteger(x) ? String(x) : String(Number(x.toFixed(4)));
 }
 
+/**
+ * "Training data 25 to 38 °C". Rounded outwards to 2 decimals, like the backend's warnings, so a
+ * value inside the range shown never gives a warning.
+ */
+export function trainingRangeText(range: NumericRange, unit?: string, label = "Training data"): string | null {
+  if (range.training_min === undefined || range.training_max === undefined) return null;
+  const low = Math.floor(Number((range.training_min * 100).toFixed(6))) / 100;
+  const high = Math.ceil(Number((range.training_max * 100).toFixed(6))) / 100;
+  return `${label} ${formatBound(low)} to ${formatBound(high)}${unit ? ` ${unit}` : ""}`;
+}
+
 export function parseNumeric(raw: string, spec: FieldSpec, range?: NumericRange): ParseResult {
   const text = normalizeNumericText(raw);
   if (text === "") return { ok: false, error: `${spec.label} is required.` };

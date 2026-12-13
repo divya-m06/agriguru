@@ -5,7 +5,6 @@ export interface ResultBarItem {
   label: string;
   probability: number;
   percentage: string;
-  subtitle?: string;
 }
 
 interface ResultBarsProps {
@@ -30,7 +29,7 @@ export const ResultBars: React.FC<ResultBarsProps> = ({ items, className }) => {
     <div className={cn("flex flex-col gap-3", className)}>
       {items.map((item, idx) => {
         const isTop = idx === 0;
-        const widthRatio = Math.max(0.02, Math.min(1, item.probability));
+        const widthRatio = Math.max(0, Math.min(1, item.probability));
 
         return (
           <div key={item.label} className="flex flex-col gap-1.5">
@@ -40,11 +39,6 @@ export const ResultBars: React.FC<ResultBarsProps> = ({ items, className }) => {
                 {isTop && (
                   <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-accent-deep text-accent border border-accent/20">
                     Top
-                  </span>
-                )}
-                {item.subtitle && (
-                  <span className="font-normal text-muted text-[11px]">
-                    ({item.subtitle})
                   </span>
                 )}
               </span>
@@ -58,8 +52,7 @@ export const ResultBars: React.FC<ResultBarsProps> = ({ items, className }) => {
               <div
                 className={cn(
                   "h-full rounded-full origin-left",
-                  // Not bg-muted/40: Tailwind cannot add alpha to a var() colour and drops the class.
-                  isTop ? "bg-accent" : "bg-muted opacity-40"
+                  isTop ? "bg-accent" : "bg-muted/40"
                 )}
                 style={{
                   transform: mounted ? `scaleX(${widthRatio})` : "scaleX(0)",

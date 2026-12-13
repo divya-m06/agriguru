@@ -6,48 +6,26 @@ import { HistoryItem, ModelKey } from "../api/types";
 import { PageHeader } from "../components/PageHeader";
 import { Chip } from "../components/Chip";
 import { Banner } from "../components/Banner";
+import { formatVersion } from "../lib/format";
+import { DetailRow, inputRows, inputSummary, resultRows, resultSummary, savedWarnings } from "../lib/history";
+import { TOOLS, toolFor } from "../lib/tools";
 import { formatDateTime, formatRelativeTime } from "../lib/utils";
+import { RangeWarnings } from "../components/RangeWarnings";
 import { useToast } from "../components/Toast";
 
-const TOOL_CONFIG: Record<string, { label: string; dotColor: string; borderRule: string }> = {
-  crop_recommendation: {
-    label: "Crop recommendation",
-    dotColor: "var(--tool-crop)",
-    borderRule: "border-l-2 border-l-[var(--tool-crop)]",
-  },
-  disease_detection: {
-    label: "Disease detection",
-    dotColor: "var(--tool-disease)",
-    borderRule: "border-l-2 border-l-[var(--tool-disease)]",
-  },
-  yield_prediction: {
-    label: "Yield forecast",
-    dotColor: "var(--tool-yield)",
-    borderRule: "border-l-2 border-l-[var(--tool-yield)]",
-  },
-  fertilizer_recommendation: {
-    label: "Fertilizer",
-    dotColor: "var(--tool-fertilizer)",
-    borderRule: "border-l-2 border-l-[var(--tool-fertilizer)]",
-  },
-};
-
-/** One-line result summary for a history row. */
-function summarize(item: HistoryItem): string {
-  const out = item.output || {};
-  switch (item.model) {
-    case "crop_recommendation":
-      return String(out.top_crop_display_name ?? out.top_crop ?? "—");
-    case "yield_prediction":
-      return out.yield_t_ha !== undefined ? `${out.yield_t_ha} t/ha` : "—";
-    case "fertilizer_recommendation":
-      return String(out.top_fertilizer ?? "—");
-    case "disease_detection":
-      return out.uncertain ? `Not sure (${String(out.predicted_disease ?? "")})` : String(out.predicted_disease ?? "—");
-    default:
-      return "—";
-  }
-}
+const Details: React.FC<{ title: string; rows: DetailRow[] }> = ({ title, rows }) => (
+  <div className="min-w-0">
+    <h3 className="text-[11px] font-semibold text-muted mb-1.5">{title}</h3>
+    <dl className="rounded-md bg-surface border border-border p-3 space-y-1.5 text-xs">
+      {rows.map((row) => (
+        <div key={row.label} className="flex items-baseline justify-between gap-3">
+          <dt className="text-muted">{row.label}</dt>
+          <dd className="font-medium text-text tabular-nums text-right break-words min-w-0">{row.value}</dd>
+        </div>
+      ))}
+    </dl>
+  </div>
+);
 
 export const HistoryPage: React.FC = () => {
   const queryClient = useQueryClient();
@@ -69,6 +47,9 @@ export const HistoryPage: React.FC = () => {
     queryFn: () => api.getHistory({ model: backendModelFilter, limit, offset }),
   });
 
+  const { data: options } = useQuery({ queryKey: ["metaOptions"], queryFn: api.getMetaOptions });
+  const cropNames = options?.crop_names ?? {};
+
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.deleteHistory(id),
     onSettled: (_data, err, id) => {
@@ -89,7 +70,7 @@ export const HistoryPage: React.FC = () => {
     setPendingDeleteIds((prev) => [...prev, item.id]);
 
     showUndo(
-      `Deleted ${TOOL_CONFIG[item.model]?.label || item.model} record`,
+      `Deleted: ${resultSummary(item)}`,
       () => {
         // Commits after 5 seconds
         deleteMutation.mutate(item.id);
@@ -107,9 +88,8 @@ export const HistoryPage: React.FC = () => {
   const items = rawItems.filter((item) => {
     if (selectedTools.length > 1 && !selectedTools.includes(item.model as ModelKey)) return false;
     if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    const str = `${item.model} ${JSON.stringify(item.input)} ${JSON.stringify(item.output)}`.toLowerCase();
-    return str.includes(q);
+    const shown = [toolFor(item.model)?.label, resultSummary(item), inputSummary(item, cropNames)].join(" ");
+    return shown.toLowerCase().includes(searchQuery.trim().toLowerCase());
   });
 
   const total = data?.total || 0;
@@ -119,7 +99,7 @@ export const HistoryPage: React.FC = () => {
     <div>
       <PageHeader
         title="Prediction history"
-        description="Audit log of inferences across all four agricultural models, stored locally in SQLite."
+        description="Every saved prediction, newest first. The history is stored on this computer."
       />
 
       {/* Filter Chips & Search Toolbar */}
@@ -130,13 +110,13 @@ export const HistoryPage: React.FC = () => {
             active={selectedTools.length === 0}
             onClick={() => setSelectedTools([])}
           />
-          {Object.entries(TOOL_CONFIG).map(([key, cfg]) => (
+          {TOOLS.map((tool) => (
             <Chip
-              key={key}
-              label={cfg.label}
-              dotColor={cfg.dotColor}
-              active={selectedTools.includes(key as ModelKey)}
-              onClick={() => toggleToolFilter(key as ModelKey)}
+              key={tool.key}
+              label={tool.label}
+              dotColor={tool.color}
+              active={selectedTools.includes(tool.key)}
+              onClick={() => toggleToolFilter(tool.key)}
             />
           ))}
         </div>
@@ -149,13 +129,13 @@ export const HistoryPage: React.FC = () => {
               aria-label="Search history on this page"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search parameters or results..."
+              placeholder="Search this page…"
               className="w-full h-8 pl-8 pr-3 rounded-md border border-border bg-surface text-xs text-text placeholder:text-muted focus:outline-none focus:border-accent"
             />
           </div>
 
           <div className="text-xs text-muted tabular-nums shrink-0">
-            {total === 0 ? "0 entries" : `Showing ${offset + 1}–${Math.min(offset + limit, total)} of ${total}`}
+            {total === 0 ? "" : `${offset + 1} to ${Math.min(offset + limit, total)} of ${total}`}
           </div>
         </div>
       </div>
@@ -163,7 +143,7 @@ export const HistoryPage: React.FC = () => {
       {isError && (
         <Banner
           type="error"
-          title="Failed to Load History"
+          title="History could not be loaded"
           message={errorMessage(error)}
           className="mb-6"
         />
@@ -174,101 +154,74 @@ export const HistoryPage: React.FC = () => {
       )}
 
       {/* History Table Container */}
-      <div className="rounded-card border border-border bg-surface overflow-hidden shadow-sm">
-        {isLoading ? (
-          <div className="p-8 text-center text-xs text-muted">Loading inference audit log...</div>
-        ) : items.length === 0 ? (
-          <div className="p-8 text-center text-xs text-muted">No prediction records found.</div>
-        ) : (
-          <div className="divide-y divide-border">
-            {items.map((item: HistoryItem) => {
-              const isExpanded = expandedId === item.id;
-              const cfg = TOOL_CONFIG[item.model];
+      {!isError && (
+        <div className="rounded-card border border-border bg-surface overflow-hidden shadow-sm">
+          {isLoading ? (
+            <div className="p-8 text-center text-xs text-muted">Loading predictions…</div>
+          ) : items.length === 0 ? (
+            <div className="p-8 text-center text-xs text-muted">{total === 0 ? "No predictions yet. Use one of the tools and the result will appear here." : "No prediction matches your search."}</div>
+          ) : (
+            <div className="divide-y divide-border">
+              {items.map((item: HistoryItem) => {
+                const isExpanded = expandedId === item.id;
+                const tool = toolFor(item.model);
 
-              return (
-                <div key={item.id} className="transition-colors hover:bg-surface-2">
-                  <div
-                    className={`p-3.5 sm:px-4 flex items-center justify-between gap-3 select-none ${
-                      cfg?.borderRule || ""
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setExpandedId(isExpanded ? null : item.id)}
-                      aria-expanded={isExpanded}
-                      aria-controls={`history-details-${item.id}`}
-                      className="flex flex-1 items-center gap-3 min-w-0 text-left rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                return (
+                  <div key={item.id} className="transition-colors hover:bg-surface-2">
+                    <div
+                      className="p-3.5 sm:px-4 flex items-center justify-between gap-3 select-none border-l-2"
+                      style={{ borderLeftColor: tool?.color }}
                     >
-                      <span className="text-muted hover:text-text shrink-0">
-                        {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span
-                            className="h-2 w-2 rounded-full shrink-0"
-                            style={{ backgroundColor: cfg?.dotColor }}
-                          />
-                          <span className="text-xs font-semibold text-text">
-                            {cfg?.label || item.model}
-                          </span>
-                          <span className="text-[10px] text-muted px-1.5 py-0.5 rounded border border-border bg-surface-2">
-                            v{item.model_version}
-                          </span>
-                        </div>
-                        <span
-                          className="text-[11px] text-muted block mt-0.5"
-                          title={formatDateTime(item.created_at)}
-                        >
-                          {summarize(item)} · {formatRelativeTime(item.created_at)}
-                        </span>
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-3">
                       <button
                         type="button"
-                        onClick={() => handleDeleteWithUndo(item)}
-                        aria-label={`Delete ${cfg?.label || item.model} record #${item.id}`}
-                        title="Delete with 5s undo"
-                        className="p-1.5 rounded-md text-muted hover:text-error hover:bg-surface-2 transition-colors"
+                        onClick={() => setExpandedId(isExpanded ? null : item.id)}
+                        aria-expanded={isExpanded}
+                        aria-controls={`history-details-${item.id}`}
+                        className="flex flex-1 items-center gap-3 min-w-0 text-left rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <span className="text-muted hover:text-text shrink-0">
+                          {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                        </span>
+                        <div className="min-w-0">
+                          <span className="text-xs font-semibold text-text block truncate">{resultSummary(item)}</span>
+                          <span className="text-[11px] text-muted block mt-0.5" title={formatDateTime(item.created_at)}>
+                            {[tool?.label, inputSummary(item, cropNames), formatRelativeTime(item.created_at)].filter(Boolean).join(" · ")}
+                          </span>
+                        </div>
                       </button>
+
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteWithUndo(item)}
+                          aria-label={`Delete ${resultSummary(item)}`}
+                          title="Delete"
+                          className="p-1.5 rounded-md text-muted hover:text-error hover:bg-surface-2 transition-colors"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
+
+                    {isExpanded && (
+                      <div id={`history-details-${item.id}`} className="bg-surface-2/70 border-t border-border p-4 space-y-3 animate-slide-up">
+                        <RangeWarnings warnings={savedWarnings(item)} />
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+                          <Details title="Inputs" rows={inputRows(item, cropNames)} />
+                          <Details title="Result" rows={resultRows(item)} />
+                        </div>
+                        <div className="text-[11px] text-muted">
+                          {formatDateTime(item.created_at)}, model {formatVersion(item.model_version)}
+                        </div>
+                      </div>
+                    )}
                   </div>
-
-                  {/* Expanded JSON details with smooth appearance */}
-                  {isExpanded && (
-                    <div id={`history-details-${item.id}`} className="bg-surface-2/70 border-t border-border p-4 text-xs font-mono space-y-3 animate-slide-up">
-                      <div>
-                        <span className="text-[11px] font-sans font-semibold text-muted block mb-1">
-                          Input Parameters
-                        </span>
-                        <pre className="p-3 rounded-md bg-surface border border-border overflow-x-auto text-[11px] leading-relaxed text-text">
-                          {JSON.stringify(item.input, null, 2)}
-                        </pre>
-                      </div>
-
-                      <div>
-                        <span className="text-[11px] font-sans font-semibold text-muted block mb-1">
-                          Output Predictions
-                        </span>
-                        <pre className="p-3 rounded-md bg-surface border border-border overflow-x-auto text-[11px] leading-relaxed text-text">
-                          {JSON.stringify(item.output, null, 2)}
-                        </pre>
-                      </div>
-
-                      <div className="text-[10px] text-muted font-sans pt-1">
-                        Recorded {formatDateTime(item.created_at)} (your local time) • ID #{item.id}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Pagination controls */}
       {totalPages > 1 && (

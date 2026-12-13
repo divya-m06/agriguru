@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect } from "react";
 import { Upload, X, Image as ImageIcon } from "lucide-react";
+import { formatFileSize, formatImageType } from "../lib/format";
 import { cn } from "../lib/utils";
 
 interface DropzoneProps {
@@ -7,6 +8,8 @@ interface DropzoneProps {
   selectedFile: File | null;
   previewUrl: string | null;
   onRemove: () => void;
+  /** MIME types and size limit from /meta/options; undefined until they are loaded. */
+  acceptedTypes?: string[];
   maxMb?: number;
   disabled?: boolean;
 }
@@ -16,7 +19,8 @@ export const Dropzone: React.FC<DropzoneProps> = ({
   selectedFile,
   previewUrl,
   onRemove,
-  maxMb = 8,
+  acceptedTypes,
+  maxMb,
   disabled,
 }) => {
   const [isDragOver, setIsDragOver] = useState(false);
@@ -66,10 +70,7 @@ export const Dropzone: React.FC<DropzoneProps> = ({
             {selectedFile.name}
           </div>
           <div className="text-xs tabular-nums text-muted">
-            {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB • {selectedFile.type || "image"}
-          </div>
-          <div className="text-[11px] text-muted">
-            Ready for pathology classification and Grad-CAM visual explanation
+            {formatFileSize(selectedFile.size)}, {formatImageType(selectedFile.type)}
           </div>
         </div>
         <button
@@ -110,7 +111,7 @@ export const Dropzone: React.FC<DropzoneProps> = ({
       <input
         ref={inputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept={acceptedTypes?.join(",") ?? "image/*"}
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
             onFileSelect(e.target.files[0]);
@@ -124,10 +125,10 @@ export const Dropzone: React.FC<DropzoneProps> = ({
         {isDragOver ? <Upload className="h-5 w-5 animate-pulse" /> : <ImageIcon className="h-5 w-5" />}
       </div>
       <div className="text-xs font-medium text-text">
-        Click to upload, drag and drop, or paste a leaf photograph
+        Click to choose a leaf photo, or drag, drop or paste one here
       </div>
       <div className="text-[11px] text-muted mt-1">
-        Supports JPG, PNG, WEBP up to {maxMb}MB
+        {acceptedTypes && maxMb ? `${acceptedTypes.map(formatImageType).join(", ")} up to ${maxMb} MB` : "\u00a0"}
       </div>
     </div>
   );

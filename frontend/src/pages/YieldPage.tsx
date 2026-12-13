@@ -12,21 +12,19 @@ import { PercentileRangeBar } from "../components/PercentileRangeBar";
 import { NumericField } from "../components/NumericField";
 import { InputsUsed } from "../components/InputsUsed";
 import { FormToolbar, ModelStatusBanner, SubmitButton } from "../components/ModelStatus";
+import { RangeWarnings } from "../components/RangeWarnings";
 import { useToast } from "../components/Toast";
+import { YIELD_FIELDS } from "../lib/fields";
+import { formatYield, variantText } from "../lib/format";
 import { FieldDefs, useNumericForm } from "../lib/useNumericForm";
 import { useModelStatus } from "../lib/useModelStatus";
 import { useCountUp } from "../lib/useCountUp";
 
-type YieldField = "year" | "rainfall_mm" | "pesticides_tonnes" | "temperature_c";
+type YieldField = keyof typeof YIELD_FIELDS;
 
-const FIELDS: FieldDefs<YieldField> = {
-  year: { label: "Year", integer: true },
-  rainfall_mm: { label: "Average annual rainfall", unit: "mm/year" },
-  pesticides_tonnes: { label: "Pesticides used (national total)", unit: "tonnes" },
-  temperature_c: { label: "Average temperature", unit: "°C" },
-};
+const FIELDS: FieldDefs<YieldField> = YIELD_FIELDS;
 
-// A row of yield_df.csv: India, Maize, 2010 (recorded yield 25,401 hg/ha = 2.54 t/ha).
+// A row of yield_df.csv: India, Maize, 2010 (recorded yield 2.54 t/ha).
 const EXAMPLE = {
   crop: "Maize",
   area: "India",
@@ -39,9 +37,6 @@ interface Submission {
   crop: string;
   area: string;
 }
-
-const fmtNumber = (x: number, digits: number) =>
-  x.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
 export const YieldPage: React.FC = () => {
   const queryClient = useQueryClient();
@@ -68,12 +63,11 @@ export const YieldPage: React.FC = () => {
     onMutate: () => setSubmission(null),
     onSuccess: (result, { meta }) => {
       setSubmission({ result, ...meta });
-      showSuccess(`Predicted yield: ${result.yield_t_ha} t/ha`);
       queryClient.invalidateQueries({ queryKey: ["history"] });
     },
   });
 
-  const animatedYield = useCountUp(submission?.result.yield_t_ha ?? 0, 600, 4);
+  const animatedYield = useCountUp(submission?.result.yield_t_ha ?? 0);
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,7 +100,7 @@ export const YieldPage: React.FC = () => {
     if (!submission) return;
     const r = submission.result;
     navigator.clipboard
-      .writeText(`Yield forecast: ${r.crop} ${r.year} — ${r.yield_t_ha} t/ha (${r.yield_hg_ha} hg/ha), ${r.variant_label}`)
+      .writeText(`Yield forecast: ${cropNames[r.crop] || r.crop}${r.area ? `, ${r.area}` : ""}, ${r.year}: ${formatYield(r.yield_t_ha)}`)
       .then(() => showSuccess("Result copied to clipboard"))
       .catch(() => undefined);
   };
@@ -116,8 +110,8 @@ export const YieldPage: React.FC = () => {
   return (
     <div>
       <PageHeader
-        title="Crop yield forecast"
-        description="Forecast the national average yield of a crop from rainfall, pesticide use and temperature. Choosing a known country uses the more accurate with-country model."
+        title="Yield forecast"
+        description="Forecast the national average yield of a crop from rainfall, pesticide use and temperature. Choosing a country uses the model that also knows country data."
       />
 
       {yieldModel && <Disclosure model={yieldModel} className="mb-4" />}
@@ -162,10 +156,10 @@ export const YieldPage: React.FC = () => {
               options={areas.map((a) => ({ label: a, value: a }))}
               value={area}
               onChange={setArea}
-              placeholder="No country (use the no-country model)"
+              placeholder="No country selected"
             />
             <span className="text-[11px] text-muted">
-              {area ? "With-country model (Variant B)" : "No-country model (Variant A)"}
+              {variantText(area ? "with_country" : "no_country")}
             </span>
           </div>
 
@@ -177,6 +171,7 @@ export const YieldPage: React.FC = () => {
               unit={FIELDS[key].unit}
               integer={FIELDS[key].integer}
               range={ranges?.[key]}
+              rangeLabel={key === "year" ? "Data covers" : undefined}
               value={form.values[key]}
               error={form.errors[key]}
               onChange={(raw) => form.setValue(key, raw)}
@@ -186,53 +181,44 @@ export const YieldPage: React.FC = () => {
         </div>
         {years && (
           <p className="text-[11px] text-muted">
-            The data covers {years.training_min}–{years.training_max}. Later years are accepted with a warning, because
-            tree models cannot extrapolate trends.
+            The data covers {years.training_min} to {years.training_max}. Other years are accepted with a warning, because
+            the model cannot follow trends beyond its data.
           </p>
         )}
 
-        <SubmitButton pending={mutation.isPending} disabled={loaded === false} label="Predict yield" pendingLabel="Predicting…" />
+        <SubmitButton pending={mutation.isPending} disabled={loaded === false} label="Forecast yield" pendingLabel="Predicting…" />
       </form>
 
       <section aria-live="polite" className="mt-8">
         {submission && result && (
           <div className="rounded-card border border-border bg-surface p-5 animate-slide-up shadow-sm space-y-5">
-            {result.warnings.map((warn, i) => (
-              <Banner key={i} type="warning" title="Note" message={warn} />
-            ))}
+            <RangeWarnings warnings={result.warnings} />
 
             <div className="flex flex-col sm:flex-row items-start sm:items-end justify-between gap-3 border-b border-border pb-4">
               <div>
                 <span className="text-xs text-muted block mb-1 font-medium">
-                  Predicted yield — {cropNames[result.crop] || result.crop}, {result.year}
+                  Yield forecast: {cropNames[result.crop] || result.crop}, {result.year}
                   {result.area ? `, ${result.area}` : ""}
                 </span>
                 <div className="flex items-baseline gap-2 flex-wrap">
                   <span className="text-4xl font-semibold text-text tabular-nums tracking-tight">{animatedYield}</span>
                   <span className="text-sm font-medium text-muted">t/ha</span>
                 </div>
-                <div className="text-xs text-muted tabular-nums mt-0.5">
-                  = {fmtNumber(result.yield_hg_ha, 2)} hg/ha (1 t/ha = 10,000 hg/ha)
-                </div>
+                <div className="text-xs text-muted mt-0.5">tonnes per hectare, national average</div>
               </div>
               <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-surface-2 border border-border text-text">
-                {result.variant_label}
+                {variantText(result.variant_used)}
               </span>
             </div>
 
-            {result.prediction_interval_80_t_ha && result.prediction_interval_80_hg_ha && (
-              <div className="space-y-1">
-                <PercentileRangeBar prediction={result.yield_t_ha} interval={result.prediction_interval_80_t_ha} />
-                <p className="text-[11px] text-muted tabular-nums">
-                  In hg/ha: {fmtNumber(result.prediction_interval_80_hg_ha[0], 2)} – {fmtNumber(result.prediction_interval_80_hg_ha[1], 2)}
-                </p>
-              </div>
+            {result.prediction_interval_80_t_ha && (
+              <PercentileRangeBar prediction={result.yield_t_ha} interval={result.prediction_interval_80_t_ha} />
             )}
 
             <InputsUsed
               items={[
                 { label: "Crop", value: cropNames[submission.crop] || submission.crop },
-                { label: "Country", value: submission.area || "none (no-country model)" },
+                { label: "Country", value: submission.area || "Not selected" },
                 ...(Object.keys(FIELDS) as YieldField[]).map((key) => ({
                   label: FIELDS[key].label,
                   value: submission.texts[key],

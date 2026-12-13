@@ -6,5 +6,5 @@ import { ModelKey } from "../api/types";
 export function useModelStatus(key: ModelKey) {
   const { data } = useQuery({ queryKey: ["health"], queryFn: api.getHealth, refetchInterval: 30_000 });
   const status = data?.models[key];
-  return { loaded: status?.loaded, error: status?.error ?? null, runMode: status?.run_mode };
+  return { loaded: status?.loaded, runMode: status?.run_mode };
 }

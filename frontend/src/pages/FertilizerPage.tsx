@@ -7,24 +7,21 @@ import { PageHeader } from "../components/PageHeader";
 import { Select } from "../components/Select";
 import { Banner } from "../components/Banner";
 import { ResultBars } from "../components/ResultBars";
+import { ConfidenceRing } from "../components/ConfidenceRing";
 import { Disclosure } from "../components/Disclosure";
 import { NumericField } from "../components/NumericField";
 import { InputsUsed } from "../components/InputsUsed";
 import { FormToolbar, ModelStatusBanner, SubmitButton } from "../components/ModelStatus";
+import { RangeWarnings } from "../components/RangeWarnings";
 import { useToast } from "../components/Toast";
+import { FERTILIZER_FIELDS } from "../lib/fields";
+import { formatPercent } from "../lib/format";
 import { FieldDefs, useNumericForm } from "../lib/useNumericForm";
 import { useModelStatus } from "../lib/useModelStatus";
 
-type FertField = "temperature" | "humidity" | "moisture" | "nitrogen" | "potassium" | "phosphorous";
+type FertField = keyof typeof FERTILIZER_FIELDS;
 
-const FIELDS: FieldDefs<FertField> = {
-  temperature: { label: "Temperature", unit: "°C" },
-  humidity: { label: "Relative humidity", unit: "%" },
-  moisture: { label: "Soil moisture", unit: "%" },
-  nitrogen: { label: "Nitrogen (N)" },
-  potassium: { label: "Potassium (K)" },
-  phosphorous: { label: "Phosphorous (P)" },
-};
+const FIELDS: FieldDefs<FertField> = FERTILIZER_FIELDS;
 
 // First row of "Fertilizer Prediction.csv" (labelled "Urea").
 const EXAMPLE = {
@@ -50,6 +47,7 @@ export const FertilizerPage: React.FC = () => {
   const { data: modelsData } = useQuery({ queryKey: ["models"], queryFn: api.getModels });
   const { loaded } = useModelStatus("fertilizer_recommendation");
   const fertilizerModel = modelsData?.models.find((m) => m.key === "fertilizer_recommendation");
+  const fertilizers = options?.fertilizer_recommendation.classes;
   const soilTypes = options?.fertilizer_recommendation.soil_types ?? [];
   const cropTypes = options?.fertilizer_recommendation.crop_types ?? [];
   const cropNames = options?.crop_names ?? {};
@@ -62,7 +60,6 @@ export const FertilizerPage: React.FC = () => {
     onMutate: () => setSubmission(null),
     onSuccess: (result, { texts }) => {
       setSubmission({ result, texts });
-      showSuccess(`Recommended fertilizer: ${result.top_fertilizer}`);
       queryClient.invalidateQueries({ queryKey: ["history"] });
     },
   });
@@ -100,7 +97,7 @@ export const FertilizerPage: React.FC = () => {
     if (!submission) return;
     const r = submission.result;
     navigator.clipboard
-      .writeText(`Fertilizer recommendation: ${r.top_fertilizer} (${(r.top_confidence * 100).toFixed(1)}%)`)
+      .writeText(`Fertilizer recommendation: ${r.top_fertilizer} (${formatPercent(r.top_confidence)})`)
       .then(() => showSuccess("Result copied to clipboard"))
       .catch(() => undefined);
   };
@@ -139,7 +136,7 @@ export const FertilizerPage: React.FC = () => {
     <div>
       <PageHeader
         title="Fertilizer recommendation"
-        description="Type the soil and weather values and choose the soil and crop type. The model ranks fertilizers such as Urea, DAP, 14-35-14 and 28-28."
+        description={`Enter the nutrient and weather values and choose the soil and crop type. ${fertilizers?.length ? `The model ranks ${fertilizers.length} fertilizers: ${fertilizers.join(", ").replace(/-/g, "\u2011")}.` : ""}`}
       />
 
       {fertilizerModel && <Disclosure model={fertilizerModel} className="mb-4" />}
@@ -180,18 +177,17 @@ export const FertilizerPage: React.FC = () => {
       <section aria-live="polite" className="mt-8">
         {submission && (
           <div className="rounded-card border border-border bg-surface p-5 animate-slide-up shadow-sm space-y-5">
+            <RangeWarnings warnings={submission.result.warnings} />
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-border pb-4">
               <div>
                 <span className="text-xs text-muted block mb-1 font-medium">Recommended fertilizer</span>
                 <span className="text-2xl sm:text-3xl font-semibold text-text">{submission.result.top_fertilizer}</span>
               </div>
-              <span className="text-sm font-semibold tabular-nums text-text">
-                {(submission.result.top_confidence * 100).toFixed(1)}% probability
-              </span>
+              <ConfidenceRing percentage={submission.result.top_confidence * 100} label="Model probability" />
             </div>
 
             <div>
-              <div className="text-xs text-muted font-medium mb-3">Top 3 fertilizers</div>
+              <div className="text-xs text-muted font-medium mb-3">Top {submission.result.recommendations.length} fertilizers</div>
               <ResultBars
                 items={submission.result.recommendations.map((item) => ({
                   label: item.fertilizer,

@@ -5,13 +5,13 @@ import { Banner } from "./Banner";
 
 /** Explains why a model cannot be used (or that it is a quick training run). */
 export const ModelStatusBanner: React.FC<{ modelKey: ModelKey; className?: string }> = ({ modelKey, className }) => {
-  const { loaded, error, runMode } = useModelStatus(modelKey);
+  const { loaded, runMode } = useModelStatus(modelKey);
   if (loaded === false) {
     return (
       <Banner
         type="error"
         title="This model is unavailable"
-        message={`The backend could not load it, so predictions are disabled. Reason: ${error || "unknown"}`}
+        message="Its files could not be loaded, so predictions are switched off on this page."
         className={className}
       />
     );
@@ -21,7 +21,7 @@ export const ModelStatusBanner: React.FC<{ modelKey: ModelKey; className?: strin
       <Banner
         type="info"
         title="Quick training run"
-        message="This model comes from a shortened (quick) training run, so it is less accurate than a full run."
+        message="This model was trained on a small sample of the data, so its forecasts are rough estimates."
         className={className}
       />
     );

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Info } from "lucide-react";
+import { Copy } from "lucide-react";
 import { api, errorMessage } from "../api/client";
 import { ApiError, DiseasePredictResponse } from "../api/types";
 import { PageHeader } from "../components/PageHeader";
@@ -14,9 +14,8 @@ import { Skeleton } from "../components/Skeleton";
 import { ModelStatusBanner } from "../components/ModelStatus";
 import { useToast } from "../components/Toast";
 import { useModelStatus } from "../lib/useModelStatus";
-import { diseaseCopyText, diseaseNotice, diseaseToast } from "../lib/disease";
-
-const DEFAULT_TYPES = ["image/jpeg", "image/png", "image/webp"];
+import { diseaseCopyText, leafName, resultName } from "../lib/disease";
+import { formatFileSize, formatImageType, formatPercent } from "../lib/format";
 
 export const DiseasePage: React.FC = () => {
   const queryClient = useQueryClient();
@@ -31,8 +30,8 @@ export const DiseasePage: React.FC = () => {
   const { data: modelsData } = useQuery({ queryKey: ["models"], queryFn: api.getModels });
   const { loaded } = useModelStatus("disease_detection");
   const diseaseModel = modelsData?.models.find((m) => m.key === "disease_detection");
-  const maxMb = options?.disease_detection.max_upload_mb ?? 8;
-  const acceptedTypes = options?.disease_detection.accepted_formats ?? DEFAULT_TYPES;
+  const maxMb = options?.disease_detection.max_upload_mb;
+  const acceptedTypes = options?.disease_detection.accepted_formats;
 
   // One object URL per selected file, revoked when the file changes or the page unmounts.
   useEffect(() => {
@@ -50,7 +49,6 @@ export const DiseasePage: React.FC = () => {
     onMutate: () => setResult(null),
     onSuccess: (data) => {
       setResult(data);
-      showSuccess(diseaseToast(data));
       if (data.status !== "rejected") queryClient.invalidateQueries({ queryKey: ["history"] }); // rejected photos are not saved
     },
   });
@@ -58,14 +56,15 @@ export const DiseasePage: React.FC = () => {
   const selectFile = (selected: File) => {
     mutation.reset();
     setResult(null);
-    if (!acceptedTypes.includes(selected.type)) {
+    // The server checks both limits again, so nothing is lost while the options are still loading.
+    if (acceptedTypes && !acceptedTypes.includes(selected.type)) {
       setFile(null);
-      setFileError(`"${selected.name}" is not a JPEG, PNG or WEBP image.`);
+      setFileError(`"${selected.name}" is not supported. Use one of: ${acceptedTypes.map(formatImageType).join(", ")}.`);
       return;
     }
-    if (selected.size > maxMb * 1024 * 1024) {
+    if (maxMb && selected.size > maxMb * 1024 * 1024) {
       setFile(null);
-      setFileError(`"${selected.name}" is ${(selected.size / 1048576).toFixed(1)} MB; the limit is ${maxMb} MB.`);
+      setFileError(`"${selected.name}" is ${formatFileSize(selected.size)}; the limit is ${maxMb} MB.`);
       return;
     }
     setFileError(null);
@@ -78,17 +77,15 @@ export const DiseasePage: React.FC = () => {
   };
 
   const copyResult = () => {
-    if (!result) return;
+    if (!result || result.status === "rejected") return;
     navigator.clipboard.writeText(diseaseCopyText(result)).then(() => showSuccess("Result copied to clipboard")).catch(() => undefined);
   };
-
-  const notice = result && diseaseNotice(result);
 
   return (
     <div>
       <PageHeader
         title="Disease detection"
-        description="Upload a photo of a single leaf. The model suggests the most likely diseases and shows which parts of the leaf it looked at (Grad-CAM)."
+        description="Upload a photo of a single leaf. The model suggests the most likely diseases and shows where it looked."
       />
 
       {diseaseModel && <Disclosure model={diseaseModel} className="mb-4" />}
@@ -109,6 +106,7 @@ export const DiseasePage: React.FC = () => {
             setResult(null);
             mutation.reset();
           }}
+          acceptedTypes={acceptedTypes}
           maxMb={maxMb}
           disabled={mutation.isPending}
         />
@@ -122,7 +120,7 @@ export const DiseasePage: React.FC = () => {
                 onChange={(e) => setGradcamEnabled(e.target.checked)}
                 className="rounded border-border text-accent focus:ring-accent h-4 w-4 bg-surface"
               />
-              <span>Show Grad-CAM attention overlay</span>
+              <span>Show where the model looked (Grad-CAM)</span>
             </label>
             <button
               type="button"
@@ -152,61 +150,44 @@ export const DiseasePage: React.FC = () => {
       )}
 
       <section aria-live="polite" className="mt-8">
-        {result && !mutation.isPending && (
+        {result?.status === "rejected" && !mutation.isPending && (
+          <p className="rounded-card border border-border bg-surface p-5 text-sm text-text animate-slide-up shadow-sm">
+            {result.message}
+          </p>
+        )}
+        {result && result.status !== "rejected" && !mutation.isPending && (
           <div className="rounded-card border border-border bg-surface p-5 animate-slide-up shadow-sm space-y-6">
-            {notice && (
-              <div className="rounded-md border border-border bg-surface-2 p-4 flex items-start gap-3">
-                <Info className="h-4 w-4 text-accent shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="min-w-0">
-                  <h2 className="text-sm font-semibold text-text">{notice.title}</h2>
-                  <p className="text-xs text-muted leading-relaxed mt-1">{notice.message}</p>
-                  <ul className="list-disc pl-4 mt-2 space-y-1 text-xs text-muted leading-relaxed">
-                    {notice.tips.map((tip) => (
-                      <li key={tip}>{tip}</li>
-                    ))}
-                  </ul>
-                </div>
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border pb-4">
+              <div>
+                <span className="text-xs text-muted block mb-1 font-medium">Most likely</span>
+                <span className="text-2xl sm:text-3xl font-semibold text-text">{resultName(result)}</span>
               </div>
-            )}
+              <div className="flex items-center gap-3 shrink-0">
+                {result.status === "uncertain" && (
+                  <span className="text-xs text-muted" title={result.message ?? undefined}>
+                    Low confidence
+                  </span>
+                )}
+                <ConfidenceRing percentage={result.confidence * 100} label="Model confidence" />
+              </div>
+            </div>
 
-            {result.status !== "rejected" && (
-              <>
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border pb-4">
-                  <div>
-                    <span className="text-xs text-muted block mb-1 font-medium">
-                      {result.uncertain ? "Not sure — possibly" : "Most likely"}
-                    </span>
-                    <div className="flex items-baseline gap-2 flex-wrap">
-                      <span className={result.uncertain ? "text-xl sm:text-2xl font-semibold text-muted" : "text-2xl sm:text-3xl font-semibold text-text"}>
-                        {result.predicted_crop}
-                      </span>
-                      <span className="text-lg sm:text-xl text-muted font-normal">— {result.predicted_disease}</span>
-                    </div>
-                  </div>
-                  <ConfidenceRing
-                    percentage={result.confidence * 100}
-                    label={result.calibrated ? "Calibrated confidence" : "Confidence"}
-                  />
-                </div>
-
-                <div>
-                  <div className="text-xs text-muted font-medium mb-3">Top 3 candidates</div>
-                  <ResultBars
-                    items={result.top_predictions.map((p) => ({
-                      label: `${p.crop_name} — ${p.disease_name}`,
-                      probability: p.confidence,
-                      percentage: p.percentage,
-                    }))}
-                  />
-                </div>
-              </>
-            )}
+            <div>
+              <div className="text-xs text-muted font-medium mb-3">Top {result.top_predictions.length} candidates</div>
+              <ResultBars
+                items={result.top_predictions.map((p) => ({
+                  label: leafName(p.crop_name, p.disease_name),
+                  probability: p.confidence,
+                  percentage: formatPercent(p.confidence),
+                }))}
+              />
+            </div>
 
             {result.gradcam_base64 && previewUrl && (
               <div className="border-t border-border pt-5">
                 <span className="text-xs font-semibold text-text block mb-1">Grad-CAM: where the model looked</span>
                 <p className="text-[11px] text-muted mb-3">
-                  Red areas influenced the top prediction most. The opacity control only changes the display, not the prediction.
+                  Red areas influenced the top prediction most.
                 </p>
                 <CompareSlider originalSrc={previewUrl} overlaySrc={`data:image/png;base64,${result.gradcam_base64}`} />
               </div>

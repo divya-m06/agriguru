@@ -50,7 +50,7 @@ export interface RangeBounds {
   std?: number;
 }
 
-/** Allowed range for one API field, derived by the backend from the artifact. */
+/** min/max: physical limits that are enforced. training_min/max: what the model was trained on. */
 export interface AllowedRange {
   min: number;
   max: number;
@@ -111,6 +111,7 @@ export interface CropPredictResponse {
   top_crop_display_name: string;
   top_probability: number;
   recommendations: CropRecommendationItem[];
+  warnings: string[];
   inputs: Record<string, number>;
 }
 
@@ -159,6 +160,7 @@ export interface FertilizerPredictResponse {
   top_fertilizer: string;
   top_confidence: number;
   recommendations: FertilizerRecommendationItem[];
+  warnings: string[];
   inputs: Record<string, unknown>;
   note: string;
 }

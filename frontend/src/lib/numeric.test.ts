@@ -1,7 +1,7 @@
 // Run with: npm test   (Node's built-in test runner; Node >= 22.18 runs .ts directly)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeNumericText, parseNumeric } from "./numeric.ts";
+import { normalizeNumericText, parseNumeric, trainingRangeText } from "./numeric.ts";
 
 const PH = { label: "pH" };
 const PH_RANGE = { min: 3, max: 10 };
@@ -48,4 +48,17 @@ test("year must be a whole number", () => {
   assert.ok(parseNumeric("2010", YEAR).ok);
   assert.equal(parseNumeric("2010.5", YEAR).ok, false);
   assert.equal(parseNumeric("2010,0", YEAR).ok, false);
+});
+
+test("helper text shows the training range with its unit", () => {
+  const range = { min: -90, max: 60, training_min: 25, training_max: 38 };
+  assert.equal(trainingRangeText(range, "°C"), "Training data 25 to 38 °C");
+  assert.equal(trainingRangeText({ ...range, training_min: 8.825674745, training_max: 43.67549305 }), "Training data 8.82 to 43.68");
+  assert.equal(trainingRangeText({ min: 0, max: 1 }), null);
+});
+
+test("outside the training range is allowed, impossible is not", () => {
+  const humidity = { min: 0, max: 100, training_min: 50, training_max: 72 };
+  assert.ok(parseNumeric("95", { label: "Humidity" }, humidity).ok);
+  assert.equal(parseNumeric("100,5", { label: "Humidity" }, humidity).ok, false);
 });

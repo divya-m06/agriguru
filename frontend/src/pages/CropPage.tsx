@@ -11,26 +11,20 @@ import { ConfidenceRing } from "../components/ConfidenceRing";
 import { NumericField } from "../components/NumericField";
 import { InputsUsed } from "../components/InputsUsed";
 import { FormToolbar, ModelStatusBanner, SubmitButton } from "../components/ModelStatus";
+import { RangeWarnings } from "../components/RangeWarnings";
 import { useToast } from "../components/Toast";
+import { CROP_FIELDS } from "../lib/fields";
+import { formatPercent } from "../lib/format";
 import { FieldDefs, useNumericForm } from "../lib/useNumericForm";
 import { useModelStatus } from "../lib/useModelStatus";
 
 type CropField = keyof CropPredictRequest;
 
-const FIELDS: FieldDefs<CropField> = {
-  N: { label: "Nitrogen (N)" },
-  P: { label: "Phosphorus (P)" },
-  K: { label: "Potassium (K)" },
-  temperature: { label: "Temperature", unit: "°C" },
-  humidity: { label: "Relative humidity", unit: "%" },
-  ph: { label: "Soil pH" },
-  rainfall: { label: "Rainfall", unit: "mm" },
-};
+const FIELDS: FieldDefs<CropField> = CROP_FIELDS;
 
-// First row of Crop_recommendation.csv (labelled "rice").
+// First row of Crop_recommendation.csv (labelled "rice"), climate values rounded to 2 decimals.
 const EXAMPLE: Record<CropField, string> = {
-  N: "90", P: "42", K: "43", temperature: "20.87974371",
-  humidity: "82.00274423", ph: "6.502985292", rainfall: "202.9355362",
+  N: "90", P: "42", K: "43", temperature: "20.88", humidity: "82", ph: "6.5", rainfall: "202.94",
 };
 
 interface Submission {
@@ -56,7 +50,6 @@ export const CropPage: React.FC = () => {
     onMutate: () => setSubmission(null),
     onSuccess: (result, { texts }) => {
       setSubmission({ result, texts });
-      showSuccess(`Recommended crop: ${result.top_crop_display_name}`);
       queryClient.invalidateQueries({ queryKey: ["history"] });
     },
   });
@@ -79,7 +72,7 @@ export const CropPage: React.FC = () => {
     if (!submission) return;
     const { result } = submission;
     navigator.clipboard
-      .writeText(`Crop recommendation: ${result.top_crop_display_name} (${(result.top_probability * 100).toFixed(1)}%)`)
+      .writeText(`Crop recommendation: ${result.top_crop_display_name} (${formatPercent(result.top_probability)})`)
       .then(() => showSuccess("Result copied to clipboard"))
       .catch(() => undefined);
   };
@@ -88,7 +81,7 @@ export const CropPage: React.FC = () => {
     <div>
       <PageHeader
         title="Crop recommendation"
-        description="Type the soil nutrients and climate values. The model ranks the crops that best fit these exact values."
+        description="Enter the soil nutrients and climate. The model ranks the crops that fit these values best."
       />
 
       {cropModel && <Disclosure model={cropModel} className="mb-4" />}
@@ -120,7 +113,7 @@ export const CropPage: React.FC = () => {
         <SubmitButton
           pending={mutation.isPending}
           disabled={loaded === false}
-          label="Predict recommended crop"
+          label="Recommend crop"
           pendingLabel="Predicting…"
         />
       </form>
@@ -128,6 +121,7 @@ export const CropPage: React.FC = () => {
       <section aria-live="polite" className="mt-8">
         {submission && (
           <div className="rounded-card border border-border bg-surface p-5 animate-slide-up shadow-sm space-y-5">
+            <RangeWarnings warnings={submission.result.warnings} />
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border pb-4">
               <div>
                 <span className="text-xs text-muted block mb-1 font-medium">Top recommendation</span>
@@ -139,7 +133,7 @@ export const CropPage: React.FC = () => {
             </div>
 
             <div>
-              <div className="text-xs text-muted font-medium mb-3">Top 3 crops</div>
+              <div className="text-xs text-muted font-medium mb-3">Top {submission.result.recommendations.length} crops</div>
               <ResultBars
                 items={submission.result.recommendations.map((item) => ({
                   label: item.display_name,
@@ -157,14 +151,15 @@ export const CropPage: React.FC = () => {
               }))}
             />
 
-            <div className="flex justify-end pt-3 border-t border-border">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-border">
+              <span className="text-[11px] text-muted">{cropModel?.limitations}</span>
               <button
                 type="button"
                 onClick={copyResult}
-                className="h-8 px-3 rounded-md border border-border bg-surface-2 text-xs font-medium text-muted hover:text-text flex items-center gap-1.5 transition-colors"
+                className="h-8 px-3 rounded-md border border-border bg-surface-2 text-xs font-medium text-muted hover:text-text flex items-center gap-1.5 transition-colors shrink-0 self-end sm:self-auto"
               >
                 <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                Copy result
+                Copy
               </button>
             </div>
           </div>

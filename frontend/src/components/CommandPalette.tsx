@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Search, Sprout, ScanEye, TrendingUp, FlaskConical, Clock, LayoutGrid } from "lucide-react";
+import { Search, Clock, LayoutGrid } from "lucide-react";
 import { api } from "../api/client";
+import { resultSummary } from "../lib/history";
+import { TOOLS, toolFor } from "../lib/tools";
 import { formatRelativeTime } from "../lib/utils";
 
 interface CommandPaletteProps {
@@ -15,17 +17,13 @@ interface PaletteItem {
   label: string;
   path: string;
   icon: React.ComponentType<{ className?: string }>;
-  group: string;
   subtext?: string;
 }
 
 const STATIC_PAGES: PaletteItem[] = [
-  { id: "p-overview", label: "Overview", path: "/", icon: LayoutGrid, group: "Navigation" },
-  { id: "p-crop", label: "Crop recommendation", path: "/crop", icon: Sprout, group: "Navigation" },
-  { id: "p-disease", label: "Disease detection", path: "/disease", icon: ScanEye, group: "Navigation" },
-  { id: "p-yield", label: "Yield forecast", path: "/yield", icon: TrendingUp, group: "Navigation" },
-  { id: "p-fertilizer", label: "Fertilizer", path: "/fertilizer", icon: FlaskConical, group: "Navigation" },
-  { id: "p-history", label: "Prediction history", path: "/history", icon: Clock, group: "Navigation" },
+  { id: "p-overview", label: "Overview", path: "/", icon: LayoutGrid },
+  ...TOOLS.map(({ key, label, path, icon }) => ({ id: key, label, path, icon })),
+  { id: "p-history", label: "Prediction history", path: "/history", icon: Clock },
 ];
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
@@ -40,27 +38,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
     enabled: open,
   });
 
-  const recentItems: PaletteItem[] = (historyData?.items || []).map((item) => {
-    let summary = item.model.replace(/_/g, " ");
-    if (item.model === "crop_recommendation" && item.output?.top_crop) {
-      summary = `Crop: ${String(item.output.top_crop)}`;
-    } else if (item.model === "disease_detection" && item.output?.predicted_disease) {
-      summary = `Disease: ${String(item.output.predicted_crop)} - ${String(item.output.predicted_disease)}`;
-    } else if (item.model === "yield_prediction" && item.output?.yield_t_ha) {
-      summary = `Yield: ${Number(item.output.yield_t_ha).toFixed(1)} t/ha (${String(item.output.crop || "")})`;
-    } else if (item.model === "fertilizer_recommendation" && item.output?.top_fertilizer) {
-      summary = `Fertilizer: ${String(item.output.top_fertilizer)}`;
-    }
-
-    return {
-      id: `h-${item.id}`,
-      label: summary,
-      path: "/history",
-      subtext: formatRelativeTime(item.created_at),
-      icon: Clock,
-      group: "Recent predictions",
-    };
-  });
+  const recentItems: PaletteItem[] = (historyData?.items || []).map((item) => ({
+    id: `h-${item.id}`,
+    label: `${toolFor(item.model)?.label ?? "Prediction"}: ${resultSummary(item)}`,
+    path: "/history",
+    subtext: formatRelativeTime(item.created_at),
+    icon: Clock,
+  }));
 
   const allItems = [
     ...STATIC_PAGES.filter((p) => p.label.toLowerCase().includes(query.toLowerCase())),

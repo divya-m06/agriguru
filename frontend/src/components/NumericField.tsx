@@ -1,6 +1,6 @@
 import React from "react";
 import { cn } from "../lib/utils";
-import { formatBound, NumericRange } from "../lib/numeric";
+import { NumericRange, trainingRangeText } from "../lib/numeric";
 
 interface NumericFieldProps {
   id: string;
@@ -10,9 +10,10 @@ interface NumericFieldProps {
   onBlur: () => void;
   unit?: string;
   range?: NumericRange;
+  /** Start of the helper text, "Training data" by default. */
+  rangeLabel?: string;
   integer?: boolean;
   error?: string;
-  placeholder?: string;
 }
 
 /**
@@ -27,21 +28,12 @@ export const NumericField: React.FC<NumericFieldProps> = ({
   onBlur,
   unit,
   range,
+  rangeLabel,
   integer,
   error,
-  placeholder,
 }) => {
   const helpId = `${id}-help`;
   const errorId = `${id}-error`;
-  const unitText = unit ? ` ${unit}` : "";
-
-  let help = "Allowed range loading…";
-  if (range) {
-    help = `Allowed ${formatBound(range.min)} – ${formatBound(range.max)}${unitText}`;
-    if (range.training_min !== undefined && range.training_max !== undefined) {
-      help += ` · training data ${formatBound(range.training_min)} – ${formatBound(range.training_max)}`;
-    }
-  }
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -65,12 +57,11 @@ export const NumericField: React.FC<NumericFieldProps> = ({
           spellCheck={false}
           required
           value={value}
-          placeholder={placeholder}
           onChange={(e) => onChange(e.target.value)}
           onBlur={onBlur}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? `${errorId} ${helpId}` : helpId}
-          className="w-full min-w-0 bg-transparent text-sm tabular-nums text-text placeholder:text-muted/70 focus:outline-none"
+          className="w-full min-w-0 bg-transparent text-sm tabular-nums text-text focus:outline-none"
         />
         {unit && (
           <span className="ml-2 shrink-0 text-xs text-muted select-none" aria-hidden="true">
@@ -84,7 +75,7 @@ export const NumericField: React.FC<NumericFieldProps> = ({
         </span>
       )}
       <span id={helpId} className="text-[11px] text-muted tabular-nums">
-        {help}
+        {(range && trainingRangeText(range, unit, rangeLabel)) || "\u00a0"}
       </span>
     </div>
   );

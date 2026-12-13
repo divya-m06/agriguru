@@ -15,10 +15,10 @@ export const PercentileRangeBar: React.FC<PercentileRangeBarProps> = ({
   className,
 }) => {
   const [min, max] = interval;
-  // Span padding for visualization: expand 10% on each side
+  // Leave some space on both sides of the range
   const span = max - min || 1;
-  const viewMin = Math.max(0, min - span * 0.15);
-  const viewMax = max + span * 0.15;
+  const viewMin = Math.max(0, Math.min(min, prediction) - span * 0.15);
+  const viewMax = Math.max(max, prediction) + span * 0.15;
   const viewSpan = viewMax - viewMin || 1;
 
   const leftPct = ((min - viewMin) / viewSpan) * 100;
@@ -28,9 +28,9 @@ export const PercentileRangeBar: React.FC<PercentileRangeBarProps> = ({
   return (
     <div className={cn("flex flex-col gap-2 rounded-md bg-surface-2 p-3.5 border border-border", className)}>
       <div className="flex items-center justify-between text-xs">
-        <span className="font-semibold text-text">80% Prediction Interval</span>
+        <span className="font-semibold text-text">Likely range</span>
         <span className="tabular-nums text-muted text-[11px]">
-          10th–90th percentile: {min.toFixed(2)} – {max.toFixed(2)} {unit}
+          10th to 90th percentile
         </span>
       </div>
 
@@ -56,7 +56,7 @@ export const PercentileRangeBar: React.FC<PercentileRangeBarProps> = ({
 
       <div className="flex items-center justify-between text-[11px] text-muted tabular-nums">
         <span>{min.toFixed(2)} {unit}</span>
-        <span className="font-semibold text-accent">Prediction: {prediction.toFixed(2)} {unit}</span>
+        <span className="font-semibold text-accent">Forecast: {prediction.toFixed(2)} {unit}</span>
         <span>{max.toFixed(2)} {unit}</span>
       </div>
     </div>
