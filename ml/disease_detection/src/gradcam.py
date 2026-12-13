@@ -55,10 +55,16 @@ def _linear_head(layer: Any, x: Any) -> Any:
     """
     if not isinstance(layer, tf.keras.layers.Dense) or layer.get_config().get("activation") != "softmax":
         return layer(x)
-    logits = tf.keras.layers.Dense(layer.units, use_bias=layer.use_bias, dtype="float32", name="gradcam_logits")
+    logits = tf.keras.layers.Dense(layer.units, use_bias=layer.use_bias, dtype="float32", name="logits")
     out = logits(x)
     logits.set_weights(layer.get_weights())
     return out
+
+
+def build_logits_model(model: Any) -> Any:
+    """The same network, returning raw class scores instead of softmax probabilities."""
+    last = model.layers[-1]
+    return tf.keras.models.Model(inputs=model.inputs[0], outputs=_linear_head(last, last.input))
 
 
 def _build_grad_fn(model: Any, conv_layer_name: Optional[str]) -> Any:

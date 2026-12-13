@@ -15,8 +15,10 @@ try:
 except ImportError:
     HAS_TF = False
 
+from ml.disease_detection.src.validity import confidence_signals
+
 try:
-    from ml.disease_detection.src.gradcam import generate_gradcam_heatmap, overlay_gradcam_on_image
+    from ml.disease_detection.src.gradcam import build_logits_model, generate_gradcam_heatmap, overlay_gradcam_on_image
     HAS_GRADCAM = True
 except ImportError:
     HAS_GRADCAM = False
@@ -57,6 +59,8 @@ class PlantDiseasePredictor:
         # 3. Load Keras model
         if HAS_TF:
             self.model = tf.keras.models.load_model(model_path, compile=False)
+            # Same network without the final softmax: raw scores are needed to judge unfamiliar images.
+            self.logits_model = build_logits_model(self.model)
             logger.info("Loaded Keras model from %s (Architecture: %s, Classes: %d)",
                         model_path, self.metadata.get("architecture", "Unknown"), len(self.class_names))
         else:
@@ -100,6 +104,7 @@ class PlantDiseasePredictor:
             "confidence": float,
             "uncertain": bool,
             "top_predictions": List[Dict[str, Any]],
+            "signals": Dict[str, float],  # validity.confidence_signals
             "gradcam_base64": Optional[str]
         }
         """
@@ -109,13 +114,8 @@ class PlantDiseasePredictor:
         if self.model is None:
             raise RuntimeError("Model is not loaded. Ensure TensorFlow is installed.")
 
-        # Forward pass (raw predictions in [0, 1])
-        raw_probs = self.model.predict(batch, verbose=0)[0]
-
-        # Apply temperature scaling
-        # Invert softmax to logits approx, apply temperature
-        clipped_probs = np.clip(raw_probs, 1e-12, 1.0 - 1e-12)
-        logits = np.log(clipped_probs)
+        # Forward pass, then temperature-scaled softmax
+        logits = self.logits_model.predict(batch, verbose=0)[0].astype(np.float64)
         scaled_logits = logits / max(1e-3, self.temperature)
         exp_logits = np.exp(scaled_logits - np.max(scaled_logits))
         calibrated_probs = exp_logits / np.sum(exp_logits)
@@ -146,22 +146,26 @@ class PlantDiseasePredictor:
             "calibrated": bool(self.temperature != 1.0),
             "temperature_used": self.temperature,
             "uncertainty_threshold": self.uncertainty_threshold,
+            "signals": confidence_signals(logits, self.temperature),
         }
 
-        if return_gradcam and HAS_GRADCAM and self.model is not None:
-            try:
-                heatmap = generate_gradcam_heatmap(self.model, img_arr, target_class_idx=int(top_indices[0]))
-                overlay = overlay_gradcam_on_image(img_arr, heatmap)
-                buf = io.BytesIO()
-                Image.fromarray(overlay).save(buf, format="PNG")  # lossless; API documents PNG
-                result["gradcam_base64"] = base64.b64encode(buf.getvalue()).decode("utf-8")
-            except Exception as e:
-                logger.warning("Could not generate Grad-CAM: %s", e)
-                result["gradcam_base64"] = None
-        else:
-            result["gradcam_base64"] = None
-
+        result["gradcam_base64"] = self.explain(img_arr, int(top_indices[0])) if return_gradcam else None
         return result
+
+    def explain(self, image_input: Union[bytes, Image.Image, np.ndarray], class_index: int) -> Optional[str]:
+        """Grad-CAM overlay for one class as base64 PNG, or None if it cannot be computed."""
+        if not HAS_GRADCAM or self.model is None:
+            return None
+        try:
+            img_arr = self.preprocess_image(image_input)
+            heatmap = generate_gradcam_heatmap(self.model, img_arr, target_class_idx=class_index)
+            overlay = overlay_gradcam_on_image(img_arr, heatmap)
+            buf = io.BytesIO()
+            Image.fromarray(overlay).save(buf, format="PNG")  # lossless; API documents PNG
+            return base64.b64encode(buf.getvalue()).decode("utf-8")
+        except Exception as e:
+            logger.warning("Could not generate Grad-CAM: %s", e)
+            return None
 
 
 _cached_predictor: Optional[PlantDiseasePredictor] = None
