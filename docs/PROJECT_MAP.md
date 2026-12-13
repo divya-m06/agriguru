@@ -15,6 +15,9 @@ Smart Farming Assistant: a React + Vite frontend, a FastAPI backend with SQLite 
 ├── pytest.ini                 root test config (ml/*/tests)
 ├── docs/
 │   ├── api.md                 API contract with real captured responses
+│   ├── DEMO_CHECKLIST.md      start commands and sample inputs for a demo
+│   ├── DISEASE_VALIDITY.md    how unusable leaf photos are recognised
+│   ├── ML_IMPROVEMENT_PLAN.md weaknesses of the models and what to improve
 │   └── PROJECT_MAP.md         this file
 ├── ml/
 │   ├── common/                logger, metrics, plots, seed, crop_names.json (display names)
@@ -26,12 +29,13 @@ Smart Farming Assistant: a React + Vite frontend, a FastAPI backend with SQLite 
 │   ├── app/
 │   │   ├── main.py            app factory, lifespan (load + warm models), CORS, error handlers, request log
 │   │   ├── config.py          Settings from .env; artifact paths
+│   │   ├── input_limits.yaml  physically impossible values, with the reason for each limit
 │   │   ├── registry.py        loads every model once, keeps going if one fails; disease lock
 │   │   ├── db.py, models.py   SQLAlchemy engine/session; PredictionHistory table
 │   │   ├── errors.py          {"error": {code, message, details}} for every failure
 │   │   ├── routers/           one thin router per endpoint group
 │   │   ├── schemas/           Pydantic request/response models (strict, finite numbers, no extra fields)
-│   │   └── services/          ranges.py (limits from artifacts), one service per model, meta, history helper
+│   │   └── services/          ranges.py (limits and training-range warnings), notes.py (limitations), one service per model, meta, history helper
 │   ├── tests/                 pytest: API, validation, uploads, history, dataset smoke tests
 │   └── requirements-backend.txt
 ├── frontend/
@@ -40,6 +44,8 @@ Smart Farming Assistant: a React + Vite frontend, a FastAPI backend with SQLite 
 │       ├── api/client.ts, types.ts    fetch wrapper and types matching docs/api.md
 │       ├── lib/numeric.ts             exact numeric parsing/validation (+ numeric.test.ts)
 │       ├── lib/useNumericForm.ts      raw-string form state, blur/submit validation
+│       ├── lib/tools.ts, fields.ts     names, icons, labels and units used everywhere
+│       ├── lib/format.ts, history.ts, disease.ts   numbers, metrics, history rows and disease names as text
 │       ├── components/                NumericField, InputsUsed, ModelStatus, Layout, Combobox, ...
 │       └── pages/                     Overview, Crop, Disease, Yield, Fertilizer, History
 └── scripts/                   yield training/speed profiling helpers (not used at runtime)
@@ -67,7 +73,7 @@ State on the development machine (checked: all files non-empty, every `metadata.
   **To switch to the full model**, change that one line in `.env` to `YIELD_MODEL_DIR=artifacts/yield_prediction`
   and restart the backend.
 * `artifacts/disease_detection/` holds the trained EfficientNetB0 (38 classes, test accuracy 97.4 %). Its metadata has no
-  version string, so the app reports the training commit (`git-79a794b`).
+  version string, so the API reports the training commit (`git-79a794b`; the app shows `build 79a794b`).
 * `artifacts/fertilizer_recommendation_quick` exists but is not used (the full run is).
 
 ## Data flow
@@ -77,8 +83,8 @@ Page (frontend/src/pages/CropPage.tsx)
   └─ text fields → lib/numeric.ts parse/validate (ranges from GET /meta/options)
      └─ api/client.ts  POST /api/v1/predict/crop  (Vite proxy → :8000)
         └─ routers/crop.py → services/crop_service.py
-           ├─ services/ranges.py check_ranges (422 with a specific message)
-           ├─ registry.crop_predictor (ml/crop_recommendation/inference.py, strict range check on)
+           ├─ services/ranges.py check_ranges (422 for impossible values), training_range_warnings
+           ├─ registry.crop_predictor (ml/crop_recommendation/inference.py, its own range check off)
            │    └─ artifacts/crop_recommendation/*.joblib
            └─ services/common.py record_prediction → SQLite prediction_history
 ```
@@ -101,7 +107,7 @@ All under `/api/v1`; see `docs/api.md` for the request/response bodies.
 |---|---|---|
 | GET | `/health` | app and per-model status (`ok` / `degraded`) |
 | GET | `/models` | model catalog: version, run mode, metrics, limitations |
-| GET | `/meta/options` | form categories and allowed numeric ranges |
+| GET | `/meta/options` | form categories, limits and training ranges |
 | POST | `/predict/crop` | crop ranking (top 3) |
 | POST | `/predict/yield` | yield in t/ha and hg/ha, interval, variant used |
 | POST | `/predict/fertilizer` | fertilizer ranking (top 3) |

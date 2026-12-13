@@ -3,6 +3,9 @@
 Analysis only: no model, code or interface was changed for this document. The numbers marked *(tested here)* come from
 small read-only experiments run on 13 December 2026. The others come from the files in this repository or from the linked sources.
 
+> Update: since this analysis the app accepts values outside the training range with a warning and refuses only impossible
+> values. Statements below about refused values describe the app before that change.
+
 ## 1. Summary
 
 The app is well built, but **the test scores describe the datasets, not real farms**. Three of the four models score

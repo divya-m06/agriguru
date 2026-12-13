@@ -1,10 +1,10 @@
-# Smart Farming Assistant — FastAPI Backend
+# Smart Farming Assistant: backend
 
-Production REST API serving four agricultural Machine Learning models:
+FastAPI service for the four models:
 1. **Crop Recommendation** (Multiclass classification with probability ranking)
-2. **Plant Disease Detection** (Vision classification with calibrated uncertainty and Grad-CAM attention maps)
+2. **Plant Disease Detection** (Vision classification with a low-confidence status, photo checks and Grad-CAM)
 3. **Crop Yield Prediction** (Regression with a with-country and a no-country model, t/ha and hg/ha, 10th–90th percentile interval)
-4. **Fertilizer Recommendation** (Multiclass classification for soil nutrient balancing)
+4. **Fertilizer Recommendation** (Multiclass classification with probability ranking)
 
 ---
 
@@ -37,6 +37,8 @@ From the repository root:
 
 Models load once at startup. A model whose artifact is missing or broken is reported in `/api/v1/health`
 (`status: "degraded"`) and its endpoint answers 503; the others keep working.
+
+Impossible input values are refused according to `app/input_limits.yaml`; values outside a model's training range get a warning.
 
 Settings come from `.env` (see `.env.example`): `ARTIFACTS_DIR`, optional per-model `*_MODEL_DIR`,
 `DATABASE_URL`, `CORS_ORIGINS`, `MAX_UPLOAD_MB`.

@@ -11,10 +11,10 @@ The disease examples come from the trained EfficientNetB0 model: a PlantVillage 
 
 * Numbers must be finite JSON numbers: strings (`"6.5"`), booleans, `null`, `NaN` and `Infinity` are rejected (422).
 * Unknown or misspelled fields (e.g. `"Humidity "`) are rejected (422).
-* Numeric limits are **not hard-coded**. They come from each artifact's range file with the same margin
-  `ml/*/inference.py` uses (crop and yield ±20 % of the training span, fertilizer ±25 %), clamped to physical
-  limits (percentages 0–100, pH 0–14, amounts ≥ 0) and rounded inwards to 2 decimals.
-  `GET /meta/options` returns them as `allowed_ranges`, and exactly those limits are enforced.
+* Only physically impossible values are refused (422), for example a humidity over 100 %. The limits and the reason for each are in
+  one file, `backend/app/input_limits.yaml`. `GET /meta/options` returns them as `min` and `max` in `allowed_ranges`.
+* A possible value outside the range the model was trained on is accepted, and the response has one sentence about it in `warnings`
+  (an empty list otherwise). The training ranges come from the model files and are returned as `training_min` and `training_max`.
 * Every prediction response echoes `inputs`: the exact values the model received.
 * One history row is written per successful prediction. Images and Grad-CAM overlays are never stored.
 
@@ -45,7 +45,7 @@ Every 4xx/5xx response, unknown routes included, has this shape and never contai
 | 405 | `method_not_allowed` | wrong HTTP method |
 | 413 | `file_too_large` | upload larger than `MAX_UPLOAD_MB` (default 8) |
 | 415 | `unsupported_media_type` | content is not a JPEG, PNG or WEBP image (checked with Pillow, not by file name) |
-| 422 | `validation_error` | schema error, value outside `allowed_ranges`, unknown category |
+| 422 | `validation_error` | schema error, impossible value, unknown category |
 | 500 | `internal_server_error`, `inference_error` | unexpected failure (details only in the server log) |
 | 503 | `model_unavailable` | the model's artifact failed to load |
 
@@ -130,7 +130,7 @@ Every 4xx/5xx response, unknown routes included, has this shape and never contai
           "rainfall"
         ]
       },
-      "limitations": "No limitations recorded in metadata.json."
+      "limitations": "Trained on 1540 rows of a public dataset whose values appear to be generated rather than measured on farms. Results for real fields can be less accurate than the test scores."
     },
     "... one entry per model (4 total)"
   ]
@@ -147,7 +147,7 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
     "allowed_ranges": {
       "N": {
         "min": 0.0,
-        "max": 168.0,
+        "max": 1000000.0,
         "training_min": 0.0,
         "training_max": 140.0,
         "unit": "",
@@ -156,7 +156,7 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
       },
       "P": {
         "min": 0.0,
-        "max": 173.0,
+        "max": 1000000.0,
         "training_min": 5.0,
         "training_max": 145.0,
         "unit": "",
@@ -165,7 +165,7 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
       },
       "K": {
         "min": 0.0,
-        "max": 245.0,
+        "max": 1000000.0,
         "training_min": 5.0,
         "training_max": 205.0,
         "unit": "",
@@ -173,8 +173,8 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
         "integer": false
       },
       "temperature": {
-        "min": 1.86,
-        "max": 50.64,
+        "min": -90.0,
+        "max": 60.0,
         "training_min": 8.825674745,
         "training_max": 43.67549305,
         "unit": "°C",
@@ -187,21 +187,21 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
         "training_min": 14.25803981,
         "training_max": 99.98187601,
         "unit": "%",
-        "label": "Humidity",
+        "label": "Relative humidity",
         "integer": false
       },
       "ph": {
-        "min": 2.23,
-        "max": 11.21,
+        "min": 0.0,
+        "max": 14.0,
         "training_min": 3.504752314,
         "training_max": 9.926212291,
         "unit": "",
-        "label": "pH",
+        "label": "Soil pH",
         "integer": false
       },
       "rainfall": {
         "min": 0.0,
-        "max": 354.22,
+        "max": 27000.0,
         "training_min": 20.21126747,
         "training_max": 298.5601175,
         "unit": "mm",
@@ -301,8 +301,8 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
     ],
     "allowed_ranges": {
       "year": {
-        "min": 1990,
-        "max": 2036,
+        "min": 1961,
+        "max": 2100,
         "training_min": 1990,
         "training_max": 2013,
         "unit": "",
@@ -311,7 +311,7 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
       },
       "rainfall_mm": {
         "min": 0.0,
-        "max": 3877.8,
+        "max": 27000.0,
         "training_min": 51.0,
         "training_max": 3240.0,
         "unit": "mm/year",
@@ -320,16 +320,16 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
       },
       "pesticides_tonnes": {
         "min": 0.0,
-        "max": 375164.39,
+        "max": 4000000.0,
         "training_min": 0.04,
         "training_max": 312637.0,
         "unit": "tonnes",
-        "label": "Pesticides used",
+        "label": "Pesticides used (national total)",
         "integer": false
       },
       "temperature_c": {
-        "min": 0.0,
-        "max": 35.13,
+        "min": -60.0,
+        "max": 40.0,
         "training_min": 3.12,
         "training_max": 29.8,
         "unit": "°C",
@@ -364,8 +364,8 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
       }
     },
     "year_range": {
-      "min": 1990,
-      "max": 2036,
+      "min": 1961,
+      "max": 2100,
       "training_min": 1990,
       "training_max": 2013
     }
@@ -402,8 +402,8 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
     ],
     "allowed_ranges": {
       "temperature": {
-        "min": 21.75,
-        "max": 41.25,
+        "min": -90.0,
+        "max": 60.0,
         "training_min": 25.0,
         "training_max": 38.0,
         "unit": "°C",
@@ -411,17 +411,17 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
         "integer": false
       },
       "humidity": {
-        "min": 44.5,
-        "max": 77.5,
+        "min": 0.0,
+        "max": 100.0,
         "training_min": 50.0,
         "training_max": 72.0,
         "unit": "%",
-        "label": "Humidity",
+        "label": "Relative humidity",
         "integer": false
       },
       "moisture": {
-        "min": 15.0,
-        "max": 75.0,
+        "min": 0.0,
+        "max": 100.0,
         "training_min": 25.0,
         "training_max": 65.0,
         "unit": "%",
@@ -430,7 +430,7 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
       },
       "nitrogen": {
         "min": 0.0,
-        "max": 51.5,
+        "max": 1000000.0,
         "training_min": 4.0,
         "training_max": 42.0,
         "unit": "",
@@ -439,7 +439,7 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
       },
       "potassium": {
         "min": 0.0,
-        "max": 23.75,
+        "max": 1000000.0,
         "training_min": 0.0,
         "training_max": 19.0,
         "unit": "",
@@ -448,11 +448,11 @@ Form options and limits, all read from the artifacts (`areas` truncated here; th
       },
       "phosphorous": {
         "min": 0.0,
-        "max": 52.5,
+        "max": 1000000.0,
         "training_min": 0.0,
         "training_max": 42.0,
         "unit": "",
-        "label": "Phosphorous (P)",
+        "label": "Phosphorus (P)",
         "integer": false
       }
     },
@@ -587,6 +587,7 @@ Request (first row of `Crop_recommendation.csv`, labelled *rice*):
       "percentage": "0.0%"
     }
   ],
+  "warnings": [],
   "inputs": {
     "N": 90.0,
     "P": 42.0,
@@ -599,15 +600,15 @@ Request (first row of `Crop_recommendation.csv`, labelled *rice*):
 }
 ```
 
-422, value out of range:
+422, impossible value:
 
 ```json
 {
   "error": {
     "code": "validation_error",
-    "message": "pH must be between 2.23 and 11.21 (you entered 15).",
+    "message": "Soil pH must be between 0 and 14 (you entered 15).",
     "details": [
-      "pH must be between 2.23 and 11.21 (you entered 15)."
+      "Soil pH must be between 0 and 14 (you entered 15)."
     ]
   }
 }
@@ -633,7 +634,7 @@ Request (first row of `Crop_recommendation.csv`, labelled *rice*):
 `area` is optional. A known country uses the **with-country model** (Variant B); an empty or unknown country uses the
 **no-country model** (Variant A, `variant_a/`). `variant_used` and `variant_label` say which one answered.
 `year` must be an integer. Years in the data period (1990–2013) give no warning;
-later years up to 2036 are accepted with a warning, because tree models cannot extrapolate trends.
+other years from 1961 to 2100 are accepted with a warning, because the model cannot follow trends beyond its data.
 
 Request (India, Maize, 2010; recorded yield 25,401 hg/ha):
 
@@ -669,7 +670,7 @@ Request (India, Maize, 2010; recorded yield 25,401 hg/ha):
     "temperature_c": 26.51,
     "area": "India"
   },
-  "note": "Trained on national yearly FAO statistics (country averages), not field-level measurements. Rainfall is the country's long-term average in mm per year and pesticides are the country's total use in tonnes."
+  "note": "Trained on national yearly FAO statistics (country averages), not field-level measurements. Rainfall is the country's long-term average and pesticides are the country's total use."
 }
 ```
 
@@ -693,7 +694,7 @@ Request (India, Maize, 2010; recorded yield 25,401 hg/ha):
   "variant_used": "no_country",
   "variant_label": "No-country model (Variant A)",
   "warnings": [
-    "Year 2020 is outside the data period (1990-2013). Tree models cannot extrapolate trends, so the forecast stays close to the last known years.",
+    "Year 2020 is outside the data period (1990-2013). The model cannot follow trends beyond its data, so the forecast stays close to the years it knows.",
     "Country 'Atlantis' is not in the training data, so the no-country model was used. Closest known countries: Albania, Netherlands."
   ],
   "inputs": {
@@ -704,7 +705,7 @@ Request (India, Maize, 2010; recorded yield 25,401 hg/ha):
     "temperature_c": 26.51,
     "area": "Atlantis"
   },
-  "note": "Trained on national yearly FAO statistics (country averages), not field-level measurements. Rainfall is the country's long-term average in mm per year and pesticides are the country's total use in tonnes."
+  "note": "Trained on national yearly FAO statistics (country averages), not field-level measurements. Rainfall is the country's long-term average and pesticides are the country's total use."
 }
 ```
 
@@ -740,6 +741,7 @@ spelling is echoed in `inputs`).
       "confidence_pct": "10.9%"
     }
   ],
+  "warnings": [],
   "inputs": {
     "temperature": 26.0,
     "humidity": 52.0,
@@ -752,6 +754,14 @@ spelling is echoed in `inputs`).
   },
   "note": "Trained on a small public dataset (99 rows). Treat the result as advisory and confirm with a soil test or a local agronomist."
 }
+```
+
+With `"temperature": 48` the prediction is still made and `warnings` holds:
+
+```json
+[
+  "Temperature 48 is outside the range the model learned from (25 to 38). The result may be unreliable."
+]
 ```
 
 422:
@@ -897,7 +907,7 @@ people on grass, can still get a confident result. `confidence` is temperature-c
 503 when `artifacts/disease_detection/disease_model.keras` is missing:
 
 ```json
-{"error": {"code": "model_unavailable", "message": "Model 'disease_detection' is currently unavailable: FileNotFoundError: disease_model.keras not found in artifacts\\disease_detection", "details": []}}
+{"error": {"code": "model_unavailable", "message": "The disease detection model is unavailable. Its files could not be loaded.", "details": []}}
 ```
 
 ---
