@@ -237,7 +237,7 @@ def run_leaky_random_split_cv(
     code_hash: str = "",
 ) -> Dict[str, float]:
     """Explicitly measure random-split CV score to demonstrate leakage magnitude vs temporal split with caching.
-    Uses 3 folds on a 30% random subsample of the training rows for high-efficiency estimation."""
+    Runs on a 30% random subsample of the training rows, which is enough to show the gap."""
     cache_filename = f"leaky_random_{model_name}_seed{seed}_{code_hash}.json" if code_hash else f"leaky_random_{model_name}.json"
     cache_file = Path(cache_dir) / cache_filename if cache_dir else None
     if cache_file and cache_file.exists():
@@ -250,7 +250,10 @@ def run_leaky_random_split_cv(
             pass
 
     t0 = time.perf_counter()
-    eval_df = df.sample(frac=subsample_frac, random_state=seed).reset_index(drop=True) if subsample_frac < 1.0 else df
+    # At least 500 rows, so that --quick runs still give a usable estimate.
+    n_sub = min(len(df), max(int(len(df) * subsample_frac), 500))
+    eval_df = df.sample(n=n_sub, random_state=seed).reset_index(drop=True)
+    logger.info("Leaky Random CV: using %d/%d rows with %d folds", n_sub, len(df), n_splits)
     kf = KFold(n_splits=n_splits, shuffle=True, random_state=seed)
 
     r2_scores = []
@@ -277,6 +280,8 @@ def run_leaky_random_split_cv(
     metrics = {
         "random_split_leaky_r2": float(np.mean(r2_scores)),
         "random_split_leaky_mae": float(np.mean(mae_scores)),
+        "n_rows": n_sub,
+        "n_splits": n_splits,
         "elapsed_seconds": round(elapsed, 2),
     }
 
@@ -304,7 +309,8 @@ def tune_yield_model(
 ) -> Tuple[Pipeline, Dict[str, Any], float]:
     """Tune hyperparameters using expanding-window temporal CV with caching."""
     variant_tag = "Variant_B" if include_area else "Variant_A"
-    cache_filename = f"tuning_{variant_tag}_{model_name}_seed{seed}_{code_hash}.json" if code_hash else f"tuning_{variant_tag}_{model_name}.json"
+    # n_iter is part of the key: a search with more trials must not reuse a shorter one.
+    cache_filename = f"tuning_{variant_tag}_{model_name}_n{n_iter}_seed{seed}_{code_hash}.json" if code_hash else f"tuning_{variant_tag}_{model_name}.json"
     cache_file = Path(cache_dir) / cache_filename if cache_dir else None
 
     base_pipe = create_yield_pipeline(

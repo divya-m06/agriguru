@@ -182,6 +182,7 @@ def calculate_per_crop_metrics(
             continue
         crop_metrics = calculate_regression_metrics(y_true_arr[mask], y_pred_arr[mask])
         crop_metrics["sample_count"] = int(np.sum(mask))
+        breakdown[str(crop)] = crop_metrics
     return breakdown
 
 

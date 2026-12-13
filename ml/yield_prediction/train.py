@@ -66,8 +66,12 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def compute_code_hash(model_dir: Path) -> str:
-    """Compute deterministic SHA256 digest of config and all source files."""
+def compute_code_hash(model_dir: Path, data_file: Optional[Path] = None) -> str:
+    """Cache key: SHA256 of the config, all source files and the dataset.
+
+    Source files must stay in the key: the Area encoder fix changed every Variant B score,
+    and a key without them would silently reuse the old results.
+    """
     hasher = hashlib.sha256()
     cfg_file = model_dir / "config.yaml"
     if cfg_file.exists():
@@ -78,6 +82,8 @@ def compute_code_hash(model_dir: Path) -> str:
     if common_dir.exists():
         for py_file in sorted(common_dir.glob("*.py")):
             hasher.update(py_file.read_bytes())
+    if data_file is not None and data_file.exists():
+        hasher.update(data_file.read_bytes())
     return hasher.hexdigest()[:8]
 
 
@@ -330,7 +336,7 @@ def main() -> None:
     args = parse_args()
 
     model_dir = Path(__file__).resolve().parent
-    code_hash = compute_code_hash(model_dir)
+    code_hash = compute_code_hash(model_dir, Path(args.data_dir) / "yield_df.csv")
 
     data_dir = Path(args.data_dir)
     output_dir = Path(args.output_dir)
@@ -476,20 +482,16 @@ def main() -> None:
     # 10. Hyperparameter Tuning on Champions
     n_tune_iter = 2 if args.quick else args.n_trials
 
-    if args.export_variant == "A":
-        logger.info("Tuning Variant A Champion (%s)...", best_cand_a)
-        tuned_pipe_a, best_params_a, cv_r2_a = tune_yield_model(
-            best_cand_a, df_train, include_area=False, n_iter=n_tune_iter, seed=args.seed, cache_dir=cache_dir, code_hash=code_hash
-        )
-        tuned_pipe_b = create_yield_pipeline(best_cand_b, include_area=True, random_state=args.seed)
-        best_params_b, cv_r2_b = {}, df_cand_b["r2_mean"].max()
-    else:
-        logger.info("Tuning Variant B Champion (%s)...", best_cand_b)
-        tuned_pipe_b, best_params_b, cv_r2_b = tune_yield_model(
-            best_cand_b, df_train, include_area=True, n_iter=n_tune_iter, seed=args.seed, cache_dir=cache_dir, code_hash=code_hash
-        )
-        tuned_pipe_a = create_yield_pipeline(best_cand_a, include_area=False, random_state=args.seed)
-        best_params_a, cv_r2_a = {}, df_cand_a["r2_mean"].max()
+    # Both champions are tuned: the app serves Variant A whenever the country is unknown.
+    logger.info("Tuning Variant A Champion (%s)...", best_cand_a)
+    tuned_pipe_a, best_params_a, cv_r2_a = tune_yield_model(
+        best_cand_a, df_train, include_area=False, n_iter=n_tune_iter, seed=args.seed, cache_dir=cache_dir, code_hash=code_hash
+    )
+
+    logger.info("Tuning Variant B Champion (%s)...", best_cand_b)
+    tuned_pipe_b, best_params_b, cv_r2_b = tune_yield_model(
+        best_cand_b, df_train, include_area=True, n_iter=n_tune_iter, seed=args.seed, cache_dir=cache_dir, code_hash=code_hash
+    )
 
     # 11. Final Held-Out Evaluation on Test Split (2011-2013)
     logger.info("--- Evaluating Variant A on Held-Out Test Set (2011-2013) ---")
@@ -627,4 +629,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException as exc:  # also Ctrl+C: the console log can lose the traceback, train.log must not
+        if not isinstance(exc, SystemExit):
+            logger.exception("Training stopped: %s", type(exc).__name__)
+        raise

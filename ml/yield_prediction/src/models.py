@@ -1,6 +1,9 @@
 import logging
 from typing import Any, Dict, List, Tuple
-from catboost import CatBoostRegressor
+try:
+    from catboost import CatBoostRegressor
+except ImportError:  # only needed when CatBoost is a candidate
+    CatBoostRegressor = None
 from lightgbm import LGBMRegressor
 import numpy as np
 from sklearn.base import BaseEstimator, RegressorMixin
@@ -147,6 +150,8 @@ def create_yield_pipeline(
             **params,
         )
     elif model_name == "CatBoost":
+        if CatBoostRegressor is None:
+            raise ImportError("catboost is not installed. Run: pip install catboost")
         base_reg = CatBoostRegressor(
             random_seed=random_state,
             thread_count=-1,
