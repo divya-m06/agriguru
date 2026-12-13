@@ -89,7 +89,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="Smart Farming Assistant API",
         version="1.0.0",
-        description="Production REST API serving Agricultural ML models for crop recommendation, disease classification with Grad-CAM, yield forecasting, and fertilizer planning.",
+        description="Crop recommendation, leaf disease detection, yield forecast and fertilizer recommendation.",
         lifespan=lifespan,
     )
 

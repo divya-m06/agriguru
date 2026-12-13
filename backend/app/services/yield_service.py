@@ -5,19 +5,14 @@ from typing import Any, Dict, List, Optional
 from app.errors import AppException, ModelUnavailableException
 from app.registry import get_registry
 from app.services.common import require_model
-from app.services.ranges import check_ranges, get_allowed_ranges
+from app.services.notes import model_note
+from app.services.ranges import check_ranges, get_allowed_ranges, training_range_warnings
 
 # The inference module warns (UserWarning) for years after its training split; the API
 # returns its own, clearer warning in the response, so silence the duplicate log line.
 warnings.filterwarnings("ignore", message=r"Year \d+ is outside the model training range", category=UserWarning)
 
 HG_PER_T = 10_000  # 1 t/ha = 10,000 hg/ha
-
-NOTE = (
-    "Trained on national yearly FAO statistics (country averages), not field-level "
-    "measurements. Rainfall is the country's long-term average in mm per year and "
-    "pesticides are the country's total use in tonnes."
-)
 
 VARIANT_LABELS = {
     "with_country": "With-country model (Variant B)",
@@ -47,20 +42,17 @@ def predict_crop_yield(crop: str, year: int, rainfall_mm: float, pesticides_tonn
     no_country = get_registry().yield_variant_a_predictor
 
     crop = _match_crop(crop, sorted(with_country.valid_crops))
-    check_ranges("yield_prediction", {
-        "year": year,
-        "rainfall_mm": rainfall_mm,
-        "pesticides_tonnes": pesticides_tonnes,
-        "temperature_c": temperature_c,
-    })
+    climate = {"rainfall_mm": rainfall_mm, "pesticides_tonnes": pesticides_tonnes, "temperature_c": temperature_c}
+    check_ranges("yield_prediction", {"year": year, **climate})
 
     warnings: List[str] = []
     year_info = get_allowed_ranges()["yield_prediction"]["year"]
     if year < year_info["training_min"] or year > year_info["training_max"]:
         warnings.append(
             f"Year {year} is outside the data period ({year_info['training_min']}-{year_info['training_max']}). "
-            "Tree models cannot extrapolate trends, so the forecast stays close to the last known years."
+            "The model cannot follow trends beyond its data, so the forecast stays close to the years it knows."
         )
+    warnings += training_range_warnings("yield_prediction", climate)
 
     chosen_area: Optional[str] = None
     if area and area.strip():
@@ -82,8 +74,8 @@ def predict_crop_yield(crop: str, year: int, rainfall_mm: float, pesticides_tonn
         else:
             if no_country is None:
                 raise ModelUnavailableException(
-                    "yield_prediction (no-country variant)",
-                    "variant_a/ is missing, so a known country must be selected.",
+                    "yield_prediction",
+                    "Select a known country: the model for unknown countries could not be loaded.",
                 )
             raw = no_country.predict_yield(area=None, **kwargs)
             variant = "no_country"
@@ -100,8 +92,8 @@ def predict_crop_yield(crop: str, year: int, rainfall_mm: float, pesticides_tonn
         interval_t = (round(lo / HG_PER_T, 4), round(hi / HG_PER_T, 4))
         if not lo <= hg <= hi:
             warnings.append(
-                "The point forecast lies outside the 10th-90th percentile interval "
-                "(they come from different models); treat this input as uncertain."
+                "The forecast lies outside its own likely range, because the two come from separate models. "
+                "Treat this result as uncertain."
             )
 
     return {
@@ -123,5 +115,5 @@ def predict_crop_yield(crop: str, year: int, rainfall_mm: float, pesticides_tonn
             "temperature_c": temperature_c,
             "area": area.strip() if area and area.strip() else None,
         },
-        "note": NOTE,
+        "note": model_note("yield_prediction", info.metadata),
     }

@@ -1,0 +1,27 @@
+# Physically impossible values. Only a value outside these limits is refused (HTTP 422).
+# A possible value outside the range a model was trained on is accepted with a warning;
+# those training ranges are read from the model files, never from here.
+# Format: field: [lowest, highest]
+
+crop_recommendation:
+  N: [0, 1000000]             # an amount cannot be negative; 1,000,000 mg/kg would be soil made only of nitrogen
+  P: [0, 1000000]             # same reasoning as N
+  K: [0, 1000000]             # same reasoning as N
+  temperature: [-90, 60]      # °C; just beyond the coldest (-89.2) and hottest (56.7) air temperatures ever recorded
+  humidity: [0, 100]          # %; relative humidity is a share of saturation
+  ph: [0, 14]                 # the pH scale
+  rainfall: [0, 27000]        # mm; just above the wettest 12 months ever recorded (26,461 mm, Cherrapunji)
+
+yield_prediction:
+  year: [1961, 2100]          # FAO crop statistics start in 1961; 2100 catches typing mistakes
+  rainfall_mm: [0, 27000]     # mm per year; same record as above
+  pesticides_tonnes: [0, 4000000]  # tonnes; more than the whole world uses in a year
+  temperature_c: [-60, 40]    # °C; no place on Earth has a yearly average outside this
+
+fertilizer_recommendation:
+  temperature: [-90, 60]      # °C; air temperature records, as above
+  humidity: [0, 100]          # %; relative humidity
+  moisture: [0, 100]          # %; share of the soil that is water
+  nitrogen: [0, 1000000]      # same reasoning as N above
+  potassium: [0, 1000000]     # same reasoning as N above
+  phosphorous: [0, 1000000]   # same reasoning as N above

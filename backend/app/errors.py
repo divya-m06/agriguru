@@ -26,10 +26,10 @@ class AppException(Exception):
 
 
 class ModelUnavailableException(AppException):
-    def __init__(self, model_name: str, reason: str = "Model is not loaded."):
+    def __init__(self, model_key: str, reason: str = "Its files could not be loaded."):
         super().__init__(
             code="model_unavailable",
-            message=f"Model '{model_name}' is currently unavailable: {reason}",
+            message=f"The {model_key.replace('_', ' ')} model is unavailable. {reason}",
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
 

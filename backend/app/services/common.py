@@ -17,7 +17,7 @@ def require_model(key: str) -> ModelInfo:
     """Return a loaded model or raise 503 model_unavailable."""
     info = get_registry().get_model(key)
     if info is None or not info.is_loaded or info.predictor is None:
-        raise ModelUnavailableException(key, (info.error if info else None) or "Model is not loaded.")
+        raise ModelUnavailableException(key)  # the technical reason is in /health and the log
     return info
 
 

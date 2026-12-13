@@ -5,6 +5,7 @@ from typing import Any, Dict, List
 from app.config import settings
 from app.registry import get_registry
 from app.services.common import crop_display_names, display_name
+from app.services.notes import model_note
 from app.services.ranges import get_allowed_ranges
 
 
@@ -54,14 +55,6 @@ def get_models_catalog() -> Dict[str, List[Dict[str, Any]]]:
     out = []
     for key, info in registry.models.items():
         meta = info.metadata
-        characteristics = meta.get("dataset_characteristics")
-        limitations = (
-            meta.get("limitations")
-            or meta.get("split_description")
-            or (characteristics.get("note") if isinstance(characteristics, dict) else None)
-            or meta.get("selection_reason")
-            or ("Model artifact not found." if not meta else "No limitations recorded in metadata.json.")
-        )
         input_schema: Dict[str, Any] = {}
         if "feature_order" in meta:
             input_schema["feature_order"] = meta["feature_order"]
@@ -76,7 +69,7 @@ def get_models_catalog() -> Dict[str, List[Dict[str, Any]]]:
             "training_date": info.training_date,
             "headline_metrics": _headline_metrics(meta),
             "input_schema": input_schema,
-            "limitations": str(limitations),
+            "limitations": model_note(key, meta),
         })
     return {"models": out}
 

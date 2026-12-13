@@ -27,4 +27,5 @@ class CropPredictResponse(BaseModel):
     top_crop_display_name: str = Field(..., examples=["Rice"])
     top_probability: float = Field(..., examples=[0.8954])
     recommendations: List[CropRecommendationItem]
+    warnings: List[str] = Field(default_factory=list, description="Values outside the range the model was trained on")
     inputs: Dict[str, float] = Field(..., description="The exact values the model received")

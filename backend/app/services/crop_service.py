@@ -2,7 +2,7 @@ from typing import Any, Dict
 
 from app.errors import AppException
 from app.services.common import display_name, require_model
-from app.services.ranges import check_ranges
+from app.services.ranges import check_ranges, training_range_warnings
 
 
 def predict_crop_recommendation(features: Dict[str, float], k: int = 3) -> Dict[str, Any]:
@@ -27,5 +27,6 @@ def predict_crop_recommendation(features: Dict[str, float], k: int = 3) -> Dict[
         "top_crop_display_name": recommendations[0]["display_name"],
         "top_probability": recommendations[0]["probability"],
         "recommendations": recommendations,
+        "warnings": training_range_warnings("crop_recommendation", features),
         "inputs": dict(features),
     }

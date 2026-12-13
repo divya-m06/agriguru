@@ -3,12 +3,8 @@ from typing import Any, Dict
 
 from app.errors import AppException
 from app.services.common import require_model
-from app.services.ranges import check_ranges
-
-NOTE = (
-    "Trained on a small public dataset (99 rows). Treat the result as advisory and "
-    "confirm with a soil test or a local agronomist."
-)
+from app.services.notes import model_note
+from app.services.ranges import check_ranges, training_range_warnings
 
 
 def _canonical(value: str, valid: Dict[str, str], what: str) -> str:
@@ -47,6 +43,7 @@ def predict_fertilizer_recommendation(payload: Dict[str, Any], k: int = 3) -> Di
         "top_fertilizer": result["top_fertilizer"],
         "top_confidence": result["top_confidence"],
         "recommendations": result["recommendations"],
+        "warnings": training_range_warnings("fertilizer_recommendation", numeric),
         "inputs": {**numeric, "soil_type": soil, "crop_type": crop},
-        "note": NOTE,
+        "note": model_note("fertilizer_recommendation", info.metadata),
     }

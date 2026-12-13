@@ -1,7 +1,8 @@
 """Loads every model once at startup, warms it, and keeps the app alive if one fails.
 
 Prediction logic lives in ml/*/inference.py; this module only constructs those
-predictors and records whether each one is usable.
+predictors and records whether each one is usable. The predictors' own range check is off:
+services/ranges.py refuses impossible values and warns about values outside the training range.
 """
 import json
 import logging
@@ -24,8 +25,8 @@ logger = logging.getLogger("backend.registry")
 DISPLAY_NAMES = {
     "crop_recommendation": "Crop Recommendation",
     "fertilizer_recommendation": "Fertilizer Recommendation",
-    "yield_prediction": "Crop Yield Prediction",
-    "disease_detection": "Plant Disease Detection",
+    "yield_prediction": "Yield Forecast",
+    "disease_detection": "Disease Detection",
 }
 
 
@@ -122,7 +123,7 @@ class ModelRegistry:
     def _load_crop(path: Path) -> Any:
         from ml.crop_recommendation.inference import CropRecommendationPredictor
 
-        predictor = CropRecommendationPredictor(path, strict_range_check=True)
+        predictor = CropRecommendationPredictor(path, strict_range_check=False)
         predictor.predict_top_k(
             {"N": 90.0, "P": 42.0, "K": 43.0, "temperature": 20.9, "humidity": 82.0, "ph": 6.5, "rainfall": 202.9},
             k=3,
@@ -133,7 +134,7 @@ class ModelRegistry:
     def _load_fertilizer(path: Path) -> Any:
         from ml.fertilizer_recommendation.inference import FertilizerPredictor
 
-        predictor = FertilizerPredictor(path, strict_range_check=True)
+        predictor = FertilizerPredictor(path, strict_range_check=False)
         predictor.predict_top_k(
             temperature=26.0, humidity=52.0, moisture=38.0,
             soil_type=predictor.allowed_categories["soil_types"][0],
@@ -145,7 +146,7 @@ class ModelRegistry:
     def _load_yield(self, path: Path) -> Any:
         from ml.yield_prediction.inference import CropYieldPredictor
 
-        predictor = CropYieldPredictor(path, strict_range_check=True)
+        predictor = CropYieldPredictor(path, strict_range_check=False)
         crop = sorted(predictor.valid_crops)[0]
         area = sorted(predictor.valid_areas)[0] if predictor.valid_areas else None
         predictor.predict_yield(crop=crop, year=2000, rainfall_mm=1000.0,
@@ -155,7 +156,7 @@ class ModelRegistry:
         self.yield_variant_a_predictor = None
         var_a_path = path / "variant_a"
         try:
-            var_a = CropYieldPredictor(var_a_path, strict_range_check=True)
+            var_a = CropYieldPredictor(var_a_path, strict_range_check=False)
             var_a.predict_yield(crop=crop, year=2000, rainfall_mm=1000.0,
                                 pesticides_tonnes=100.0, temperature_c=20.0)
             self.yield_variant_a_predictor = var_a

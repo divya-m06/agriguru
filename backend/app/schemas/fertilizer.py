@@ -26,5 +26,6 @@ class FertilizerPredictResponse(BaseModel):
     top_fertilizer: str = Field(..., examples=["Urea"])
     top_confidence: float = Field(..., examples=[0.9234])
     recommendations: List[FertilizerRecommendationItem]
+    warnings: List[str] = Field(default_factory=list, description="Values outside the range the model was trained on")
     inputs: Dict[str, Any] = Field(..., description="The exact values the model received (categories in canonical spelling)")
     note: str

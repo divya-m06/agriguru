@@ -60,19 +60,23 @@ def test_models_catalog(client):
     models = res.json()["models"]
     assert len(models) == 4
     assert all(m["limitations"] for m in models)
+    for m in models:
+        assert "metadata.json" not in m["limitations"] and "selected" not in m["limitations"]
 
 
-def test_meta_options_ranges_come_from_artifacts(client, registry):
+def test_meta_options_limits_and_training_ranges(client, registry):
     require_loaded(registry, "crop_recommendation")
     from app.config import settings
-    from app.services.ranges import allowed_bounds
+    from app.services.ranges import input_limits
 
     data = client.get("/api/v1/meta/options").json()
     raw = json.loads((settings.model_dir("crop_recommendation") / "input_ranges.json").read_text())
     ph = data["crop_recommendation"]["allowed_ranges"]["ph"]
     assert ph["training_min"] == raw["ph"]["min"] and ph["training_max"] == raw["ph"]["max"]
-    assert (ph["min"], ph["max"]) == allowed_bounds(raw["ph"]["min"], raw["ph"]["max"], 0.20, 0.0, 14.0)
-    assert data["crop_recommendation"]["allowed_ranges"]["humidity"]["max"] <= 100
+    for model, fields in input_limits().items():  # every limit in the config file is the one enforced
+        ranges = data[model]["allowed_ranges"]
+        assert {f: [r["min"], r["max"]] for f, r in ranges.items()} == fields
+        assert all(r["min"] <= r["training_min"] <= r["training_max"] <= r["max"] for r in ranges.values())
     assert data["crop_names"]["kidneybeans"] == "Kidney beans"
 
 
@@ -94,11 +98,39 @@ def test_crop_happy_path(client, registry):
     assert probs == sorted(probs, reverse=True)
 
 
-@pytest.mark.parametrize("field,value", [("ph", 15), ("ph", -2), ("humidity", 120), ("N", -1), ("rainfall", 1e300)])
-def test_crop_out_of_range(client, registry, field, value):
+@pytest.mark.parametrize("field,value", [("ph", 14.01), ("ph", -2), ("humidity", 100.5), ("N", -1), ("temperature", 200), ("rainfall", 1e300)])
+def test_crop_impossible_value(client, registry, field, value):
     require_loaded(registry, "crop_recommendation")
     err = assert_error(client.post("/api/v1/predict/crop", json={**CROP_ROW, field: value}), 422, "validation_error")
     assert "must be between" in err["message"]
+
+
+def test_crop_outside_training_range_is_answered_with_a_warning(client, registry):
+    require_loaded(registry, "crop_recommendation")
+    assert client.post("/api/v1/predict/crop", json=CROP_ROW).json()["warnings"] == []
+    res = client.post("/api/v1/predict/crop", json={**CROP_ROW, "temperature": 48, "rainfall": 1083})
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["inputs"]["rainfall"] == 1083 and len(data["recommendations"]) == 3
+    assert data["warnings"] == [
+        "Temperature 48 is outside the range the model learned from (8.82 to 43.68). The result may be unreliable.",
+        "Rainfall 1083 is outside the range the model learned from (20.21 to 298.57). The result may be unreliable.",
+    ]
+
+
+@pytest.mark.parametrize("model", ["crop_recommendation", "yield_prediction", "fertilizer_recommendation"])
+def test_every_limit_can_be_predicted(client, registry, model):
+    """Values at the edge of the config file must give a result, not a server error."""
+    require_loaded(registry, model)
+    from app.services.ranges import input_limits
+    path, row = {"crop_recommendation": ("crop", CROP_ROW), "yield_prediction": ("yield", YIELD_ROW),
+                 "fertilizer_recommendation": ("fertilizer", FERT_ROW)}[model]
+    for field, bounds in input_limits()[model].items():
+        for value in bounds:
+            res = client.post(f"/api/v1/predict/{path}", json={**row, field: value})
+            assert res.status_code == 200, (field, value, res.text)
+            assert all(len(w) > 10 for w in res.json()["warnings"])
+            assert "NaN" not in res.text
 
 
 @pytest.mark.parametrize("payload", [
@@ -146,6 +178,14 @@ def test_yield_unknown_country_falls_back(client, registry):
     assert no_area["variant_used"] == "no_country"
 
 
+def test_yield_outside_training_range_is_answered_with_a_warning(client, registry):
+    require_loaded(registry, "yield_prediction")
+    data = client.post("/api/v1/predict/yield", json={**YIELD_ROW, "rainfall_mm": 5000, "year": 1975}).json()
+    assert data["yield_t_ha"] > 0
+    assert any(w.startswith("Average annual rainfall 5000 is outside the range") for w in data["warnings"])
+    assert any("1975" in w for w in data["warnings"])
+
+
 @pytest.mark.parametrize("patch,status", [
     ({"crop": "Bananas123"}, 422),
     ({"year": 2005.5}, 422),
@@ -170,10 +210,21 @@ def test_fertilizer_happy_path(client, registry):
     assert len(data["recommendations"]) == 3
 
 
-@pytest.mark.parametrize("patch", [{"soil_type": "Martian"}, {"crop_type": "Banana"}, {"humidity": 101}, {"moisture": -1}])
+@pytest.mark.parametrize("patch", [{"soil_type": "Martian"}, {"crop_type": "Banana"}, {"humidity": 101}, {"moisture": -1},
+                                   {"moisture": 101}, {"nitrogen": -0.5}])
 def test_fertilizer_validation(client, registry, patch):
     require_loaded(registry, "fertilizer_recommendation")
     assert_error(client.post("/api/v1/predict/fertilizer", json={**FERT_ROW, **patch}), 422, "validation_error")
+
+
+def test_fertilizer_outside_training_range_is_answered_with_a_warning(client, registry):
+    require_loaded(registry, "fertilizer_recommendation")
+    assert client.post("/api/v1/predict/fertilizer", json=FERT_ROW).json()["warnings"] == []
+    res = client.post("/api/v1/predict/fertilizer", json={**FERT_ROW, "temperature": 48})
+    assert res.status_code == 200, res.text
+    assert res.json()["warnings"] == [
+        "Temperature 48 is outside the range the model learned from (25 to 38). The result may be unreliable."
+    ]
 
 
 # ---------------------------------------------------------------- disease

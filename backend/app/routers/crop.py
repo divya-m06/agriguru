@@ -15,7 +15,7 @@ router = APIRouter(prefix="/predict", tags=["Predictions"])
     response_model=CropPredictResponse,
     responses={422: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
     summary="Recommend crops",
-    description="Top-3 crops for the given soil nutrients and climate. Values outside the allowed ranges in /meta/options are rejected with 422.",
+    description="Top-3 crops for the given soil nutrients and climate. Impossible values are rejected with 422; values outside the training range are answered with a warning.",
 )
 def predict_crop(payload: CropPredictRequest, db: Session = Depends(get_db)) -> CropPredictResponse:
     inputs = payload.model_dump()

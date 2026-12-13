@@ -9,6 +9,7 @@ from app.config import settings
 from app.errors import AppException, FileTooLargeException, UnsupportedMediaTypeException
 from app.registry import get_registry
 from app.services.common import require_model
+from app.services.notes import model_note
 from ml.disease_detection.src.validity import OK, REJECTED, UNCERTAIN, check_quality, image_signals, judge_prediction
 
 logger = logging.getLogger("backend.disease")
@@ -17,11 +18,6 @@ logger = logging.getLogger("backend.disease")
 ALLOWED_FORMATS = {"JPEG", "MPO", "PNG", "WEBP"}
 MAX_SIDE = 8192
 OVERLAY_MAX_SIDE = 640
-
-NOTE = (
-    "Trained on laboratory photos of single leaves on plain backgrounds (PlantVillage). "
-    "Accuracy on field photos with shadows, soil or several leaves can be much lower."
-)
 
 # reason code -> message for people. Rejected reasons first, then uncertain ones.
 MESSAGES = {
@@ -106,7 +102,7 @@ def _rejected(reason: str, threshold: float) -> Dict[str, Any]:
         "calibrated": False,
         "top_predictions": [],
         "gradcam_base64": None,
-        "note": NOTE,
+        "note": model_note("disease_detection"),
     }
 
 
@@ -172,5 +168,5 @@ def predict_plant_disease(file_bytes: bytes, return_gradcam: bool = True, top_k:
         "calibrated": bool(raw.get("calibrated", False)),
         "top_predictions": top,
         "gradcam_base64": gradcam,
-        "note": NOTE,
+        "note": model_note("disease_detection"),
     }
