@@ -3,10 +3,11 @@ import base64
 import io
 import json
 
+import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
-from conftest import DATA_DIR, require_loaded
+from conftest import DATA_DIR, REPO_ROOT, require_loaded
 
 CROP_ROW = {  # first row of Crop_recommendation.csv (label: rice)
     "N": 90, "P": 42, "K": 43, "temperature": 20.87974371,
@@ -196,64 +197,205 @@ def test_disease_oversized_file(client):
 
 def test_disease_valid_image_without_model_returns_503(client, registry):
     if registry.get_model("disease_detection").is_loaded:
-        pytest.skip("disease model is loaded; covered by test_disease_real_model")
+        pytest.skip("disease model is loaded; covered by test_disease_real_leaf_is_ok")
     files = {"file": ("leaf.jpg", jpeg_bytes(), "image/jpeg")}
     assert_error(client.post("/api/v1/predict/disease", files=files), 503, "model_unavailable")
 
 
-def test_disease_real_model(client, registry):
+def post_photo(client, data: bytes, gradcam: bool = True):
+    res = client.post(f"/api/v1/predict/disease?gradcam={str(gradcam).lower()}",
+                      files={"file": ("photo.png", data, "image/png")})
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def disease_history_total(client) -> int:
+    return client.get("/api/v1/history?model=disease_detection&limit=1").json()["total"]
+
+
+def png(image: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def text_image() -> Image.Image:
+    img = Image.new("RGB", (640, 400), "white")
+    draw = ImageDraw.Draw(img)
+    for y in range(10, 390, 26):
+        draw.text((20, y), "Invoice 2026-114   Total due: 1,250.00   Thank you for your order", fill="black", font_size=18)
+    return img
+
+
+def noise_image() -> Image.Image:
+    return Image.fromarray(np.random.default_rng(0).integers(0, 256, (300, 300, 3), dtype=np.uint8))
+
+
+def real_leaf() -> bytes:
+    """A real photo, kept out of git; see docs/DISEASE_VALIDITY.md for building the folder."""
+    folder = REPO_ROOT / "reports" / "disease_detection" / "ood_eval" / "images" / "leaf_original15"
+    path = folder / "Strawberry___Leaf_scorch.jpg"
+    if not path.exists():
+        pytest.skip("no local evaluation photos (reports/disease_detection/ood_eval)")
+    return path.read_bytes()
+
+
+def assert_rejected(data: dict, reasons) -> None:
+    assert data["status"] == "rejected" and data["reason"] in reasons, data
+    assert data["message"]
+    for field in ("predicted_crop", "predicted_disease", "predicted_class", "confidence", "gradcam_base64"):
+        assert data[field] is None, field
+    assert data["top_predictions"] == [] and data["uncertain"] is False
+
+
+@pytest.mark.parametrize("image, reason", [
+    (Image.new("RGB", (300, 300), "white"), "image_too_bright"),
+    (Image.new("RGB", (300, 300), "black"), "image_too_dark"),
+    (Image.new("RGB", (300, 300), (40, 90, 200)), "image_too_uniform"),
+    (noise_image(), "image_too_noisy"),
+    (Image.new("RGB", (40, 40), (60, 140, 50)), "image_too_small"),
+    (Image.new("RGB", (10, 10), (60, 140, 50)), "image_too_small"),
+    (Image.linear_gradient("L").convert("RGB"), "image_too_blurry"),
+], ids=["white", "black", "blue", "noise", "tiny", "very-tiny", "gradient"])
+def test_disease_unusable_photo_is_rejected(client, registry, image, reason):
     require_loaded(registry, "disease_detection")
-    files = {"file": ("leaf.jpg", jpeg_bytes(), "image/jpeg")}
-    data = client.post("/api/v1/predict/disease?gradcam=true", files=files).json()
+    before = disease_history_total(client)
+    assert_rejected(post_photo(client, png(image)), {reason})
+    assert disease_history_total(client) == before  # rejected photos are not predictions
+
+
+def test_disease_text_image_is_rejected(client, registry):
+    require_loaded(registry, "disease_detection")
+    assert_rejected(post_photo(client, png(text_image())), {"not_leaf_like", "image_too_noisy"})
+
+
+def test_disease_real_leaf_is_ok(client, registry):
+    require_loaded(registry, "disease_detection")
+    photo = real_leaf()
+    before = disease_history_total(client)
+    data = post_photo(client, photo)
+    assert data["status"] == "ok" and data["reason"] is None and data["message"] is None
+    assert data["predicted_class"] == "Strawberry___Leaf_scorch"
     assert len(data["top_predictions"]) == 3
-    assert data["uncertain"] == (data["confidence"] < data["uncertainty_threshold"])
-    overlay = Image.open(io.BytesIO(base64.b64decode(data["gradcam_base64"])))
-    assert overlay.format == "PNG"
-    files = {"file": ("leaf.jpg", jpeg_bytes(), "image/jpeg")}
-    assert client.post("/api/v1/predict/disease?gradcam=false", files=files).json()["gradcam_base64"] is None
+    assert Image.open(io.BytesIO(base64.b64decode(data["gradcam_base64"]))).format == "PNG"
+    assert disease_history_total(client) == before + 1
+    assert post_photo(client, photo, gradcam=False)["gradcam_base64"] is None
 
 
 class _StubDiseasePredictor:
     """Stands in for the Keras model so the API plumbing can be tested without the artifact."""
 
-    def __init__(self):
+    uncertainty_threshold = 0.65
+
+    def __init__(self, confidence=0.98, energy=25.0):
+        self.confidence, self.energy = confidence, energy
         self.seen_size = None
+        self.explained = []
+
+    def preprocess_image(self, image):
+        self.seen_size = image.size
+        return np.asarray(image.convert("RGB").resize((224, 224)), dtype=np.float32)
 
     def predict(self, image, top_k=3, return_gradcam=False):
-        self.seen_size = image.size
-        overlay = io.BytesIO()
-        Image.new("RGB", (224, 224), (255, 0, 0)).save(overlay, format="JPEG")
+        rest = (1 - self.confidence) / 2
         top = [
             {"class_index": i, "class_label": f"Tomato___d{i}", "crop_name": "Tomato",
              "disease_name": f"d{i}", "confidence": c}
-            for i, c in enumerate([0.41, 0.33, 0.26])
+            for i, c in enumerate([self.confidence, rest, rest])
         ]
         return {
             "predicted_crop": "Tomato", "predicted_disease": "d0", "predicted_class": "Tomato___d0",
-            "confidence": 0.41, "uncertain": True, "uncertainty_threshold": 0.65, "calibrated": True,
-            "top_predictions": top[:top_k],
-            "gradcam_base64": base64.b64encode(overlay.getvalue()).decode() if return_gradcam else None,
+            "confidence": self.confidence, "calibrated": True, "top_predictions": top[:top_k], "gradcam_base64": None,
+            "signals": {"max_probability": self.confidence, "margin": self.confidence - rest,
+                        "entropy": 0.1, "energy": self.energy},
         }
 
+    def explain(self, image, class_index):
+        self.explained.append(class_index)
+        return base64.b64encode(jpeg_bytes((224, 224), (255, 0, 0))).decode()
 
-def test_disease_pipeline_with_stub_model(client, registry, monkeypatch):
-    """EXIF rotation, uncertain flag and overlay aspect ratio, independent of the real model."""
-    info = registry.get_model("disease_detection")
-    stub = _StubDiseasePredictor()
-    monkeypatch.setattr(info, "predictor", stub)
-    monkeypatch.setattr(info, "is_loaded", True)
 
-    img = Image.new("RGB", (400, 200), (30, 120, 40))
+class _StubLeafGate:
+    def __init__(self, probability):
+        self.probability = probability
+
+    def leaf_probability(self, image):
+        return self.probability
+
+
+def textured(color, size=(400, 200)) -> Image.Image:
+    """A colour with a soft brightness pattern: passes the quality checks."""
+    x, y = np.meshgrid(np.arange(size[0]), np.arange(size[1]))
+    shade = 1 + 0.5 * np.sin(x / 3) * np.sin(y / 3)
+    return Image.fromarray(np.clip(shade[..., None] * np.array(color), 0, 255).astype(np.uint8))
+
+
+GREEN, BROWN = (60, 140, 50), (130, 85, 45)
+
+
+@pytest.fixture
+def stub_model(registry, monkeypatch):
+    def install(gate=None, **kwargs):
+        info = registry.get_model("disease_detection")
+        stub = _StubDiseasePredictor(**kwargs)
+        monkeypatch.setattr(info, "predictor", stub)
+        monkeypatch.setattr(info, "is_loaded", True)
+        monkeypatch.setattr(registry, "leaf_gate", _StubLeafGate(gate) if gate is not None else None)
+        return stub
+    return install
+
+
+@pytest.mark.parametrize("color, confidence, energy, gate, status, reason", [
+    (GREEN, 0.98, 25.0, None, "ok", None),
+    (GREEN, 0.41, 25.0, None, "uncertain", "low_confidence"),
+    (GREEN, 0.98, 11.0, None, "uncertain", "unfamiliar_image"),
+    (GREEN, 0.98, 5.0, None, "rejected", "not_leaf_like"),
+    (BROWN, 0.98, 30.0, None, "uncertain", "few_leaf_colours"),  # colour alone never rejects
+    (BROWN, 0.98, 20.0, None, "rejected", "not_leaf_like"),
+    (BROWN, 0.98, 20.0, 0.9, "uncertain", "few_leaf_colours"),   # the gate recognised a leaf
+    (GREEN, 0.98, 25.0, 0.1, "rejected", "not_leaf_like"),
+])
+def test_disease_status_rules(client, stub_model, color, confidence, energy, gate, status, reason):
+    stub = stub_model(gate=gate, confidence=confidence, energy=energy)
+    data = post_photo(client, png(textured(color)))
+    assert (data["status"], data["reason"]) == (status, reason)
+    assert data["uncertain"] is (status == "uncertain")
+    if status == "rejected":
+        assert_rejected(data, {reason})
+        assert stub.explained == []  # no heat map is computed either
+    else:
+        assert data["predicted_disease"] == "d0" and data["gradcam_base64"]
+
+
+def test_leaf_gate_failure_is_reported_and_not_fatal(client, registry, stub_model, monkeypatch, tmp_path):
+    from app.config import settings
+    stub_model()
+    monkeypatch.setattr(registry, "leaf_gate_error", None)
+    monkeypatch.setattr(settings, "LEAF_GATE", "clip")
+    monkeypatch.setattr(settings, "LEAF_GATE_DIR", tmp_path / "missing")
+    registry._load_leaf_gate()
+    details = client.get("/api/v1/health").json()["models"]["disease_detection"]["details"]
+    assert details["leaf_gate"] == "off" and details["leaf_gate_error"]
+    assert post_photo(client, png(textured(GREEN)))["status"] == "ok"  # built-in checks still work
+
+
+def test_disease_validity_thresholds_come_from_settings(client, stub_model, monkeypatch):
+    from app.config import settings
+    stub_model(energy=11.0)
+    monkeypatch.setattr(settings.DISEASE_VALIDITY, "uncertain_below_energy", 10.0)
+    assert post_photo(client, png(textured(GREEN)))["status"] == "ok"
+
+
+def test_disease_exif_rotation_and_overlay_shape(client, stub_model):
+    stub = stub_model()
+    img = textured(GREEN, (400, 200))
     exif = img.getexif()
     exif[0x0112] = 6  # orientation: rotate 90° -> displayed as 200x400
     buf = io.BytesIO()
     img.save(buf, format="JPEG", exif=exif)
 
-    res = client.post("/api/v1/predict/disease", files={"file": ("p.jpg", buf.getvalue(), "image/jpeg")})
-    assert res.status_code == 200, res.text
-    data = res.json()
+    data = post_photo(client, buf.getvalue())
     assert stub.seen_size == (200, 400)          # EXIF orientation applied before inference
-    assert data["uncertain"] is True              # low confidence is flagged, never presented as certain
     overlay = Image.open(io.BytesIO(base64.b64decode(data["gradcam_base64"])))
     assert overlay.format == "PNG"
     assert overlay.size[0] / overlay.size[1] == pytest.approx(0.5, rel=0.02)  # same aspect as the photo

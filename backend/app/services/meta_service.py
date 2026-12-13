@@ -25,6 +25,10 @@ def get_health_status() -> Dict[str, Any]:
             details["no_country_variant_loaded"] = registry.yield_variant_a_predictor is not None
             if registry.yield_variant_a_error:
                 details["no_country_variant_error"] = registry.yield_variant_a_error
+        if key == "disease_detection" and info.is_loaded:
+            details["leaf_gate"] = settings.LEAF_GATE if registry.leaf_gate else "off"
+            if registry.leaf_gate_error:
+                details["leaf_gate_error"] = registry.leaf_gate_error
         models[key] = {
             "loaded": info.is_loaded,
             "version": info.version,

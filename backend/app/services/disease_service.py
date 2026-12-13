@@ -1,7 +1,7 @@
 import base64
 import io
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from PIL import Image, ImageOps
 
@@ -9,18 +9,33 @@ from app.config import settings
 from app.errors import AppException, FileTooLargeException, UnsupportedMediaTypeException
 from app.registry import get_registry
 from app.services.common import require_model
+from ml.disease_detection.src.validity import OK, REJECTED, UNCERTAIN, check_quality, image_signals, judge_prediction
 
 logger = logging.getLogger("backend.disease")
 
 # Pillow format names. MPO is the multi-picture JPEG many phone cameras write.
 ALLOWED_FORMATS = {"JPEG", "MPO", "PNG", "WEBP"}
-MIN_SIDE, MAX_SIDE = 32, 8192
+MAX_SIDE = 8192
 OVERLAY_MAX_SIDE = 640
 
 NOTE = (
     "Trained on laboratory photos of single leaves on plain backgrounds (PlantVillage). "
     "Accuracy on field photos with shadows, soil or several leaves can be much lower."
 )
+
+# reason code -> message for people. Rejected reasons first, then uncertain ones.
+MESSAGES = {
+    "image_too_small": "This image is too small to examine. Use a photo at least {min_side} pixels on each side.",
+    "image_too_dark": "This photo is almost completely black. Take it again in daylight.",
+    "image_too_bright": "This photo is almost completely white. Take it again with less direct light.",
+    "image_too_uniform": "This image is almost a single colour, so there is no leaf to examine.",
+    "image_too_blurry": "This photo is too blurry to examine. Hold the camera still and tap the leaf to focus.",
+    "image_too_noisy": "This image looks like noise or a fine texture rather than one leaf.",
+    "not_leaf_like": "This doesn't look like a plant leaf, so no disease was suggested.",
+    "low_confidence": "The model is not sure which disease this is.",
+    "unfamiliar_image": "This photo looks different from the leaf photos the model learned from, so the result may be wrong.",
+    "few_leaf_colours": "There is very little green in this photo, so it may not show a leaf clearly.",
+}
 
 
 def validate_and_process_image(file_bytes: bytes, max_mb: int) -> Image.Image:
@@ -44,10 +59,10 @@ def validate_and_process_image(file_bytes: bytes, max_mb: int) -> Image.Image:
 
     img = Image.open(io.BytesIO(file_bytes))  # verify() leaves the image unusable; reopen
     width, height = img.size
-    if min(width, height) < MIN_SIDE or max(width, height) > MAX_SIDE:
+    if max(width, height) > MAX_SIDE:  # small photos are answered with status "rejected" instead
         raise AppException(
             code="invalid_dimensions",
-            message=f"Image is {width}x{height} pixels; each side must be between {MIN_SIDE} and {MAX_SIDE}.",
+            message=f"Image is {width}x{height} pixels; each side can be at most {MAX_SIDE}.",
             status_code=400,
         )
 
@@ -57,6 +72,10 @@ def validate_and_process_image(file_bytes: bytes, max_mb: int) -> Image.Image:
     except Exception:
         raise UnsupportedMediaTypeException("The image data is damaged and could not be decoded.")
     return img.convert("RGB")
+
+
+def _rounded(signals: Dict[str, float]) -> Dict[str, float]:
+    return {k: round(v, 3) for k, v in signals.items()}
 
 
 def _overlay_png(gradcam_b64: str, size: tuple) -> str:
@@ -72,17 +91,55 @@ def _overlay_png(gradcam_b64: str, size: tuple) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def _rejected(reason: str, threshold: float) -> Dict[str, Any]:
+    """No disease name, confidence or heat map: there is nothing meaningful to show."""
+    return {
+        "status": REJECTED,
+        "reason": reason,
+        "message": MESSAGES[reason].format(min_side=settings.DISEASE_VALIDITY.min_side_px),
+        "predicted_crop": None,
+        "predicted_disease": None,
+        "predicted_class": None,
+        "confidence": None,
+        "uncertain": False,
+        "uncertainty_threshold": threshold,
+        "calibrated": False,
+        "top_predictions": [],
+        "gradcam_base64": None,
+        "note": NOTE,
+    }
+
+
 def predict_plant_disease(file_bytes: bytes, return_gradcam: bool = True, top_k: int = 3) -> Dict[str, Any]:
     # Client errors (bad file) are reported before server state (model missing).
     img = validate_and_process_image(file_bytes, max_mb=settings.MAX_UPLOAD_MB)
     info = require_model("disease_detection")
+    registry, predictor, limits = get_registry(), info.predictor, settings.DISEASE_VALIDITY
+    threshold = float(predictor.uncertainty_threshold)
+
+    pixels = predictor.preprocess_image(img)
+    image = image_signals(pixels, img.size)
+    reason = check_quality(image, limits)
+    if reason:
+        logger.info("Photo rejected: %s %s", reason, _rounded(image))
+        return _rejected(reason, threshold)
 
     try:
-        with get_registry().disease_lock:
-            raw = info.predictor.predict(img, top_k=top_k, return_gradcam=return_gradcam)
+        with registry.disease_lock:
+            raw = predictor.predict(pixels, top_k=top_k, return_gradcam=False)
+            leaf_probability: Optional[float] = registry.leaf_gate.leaf_probability(img) if registry.leaf_gate else None
+            status, reason = judge_prediction(image, raw["signals"], threshold, limits, leaf_probability)
+            if return_gradcam and status != REJECTED:
+                raw["gradcam_base64"] = predictor.explain(pixels, raw["top_predictions"][0]["class_index"])
     except Exception:
         logger.exception("Disease inference failed")
         raise AppException(code="inference_error", message="The disease model could not process this image.", status_code=500)
+
+    if status != OK:
+        logger.info("Photo %s: %s %s %s leaf_probability=%s", status, reason, _rounded(image),
+                    _rounded(raw["signals"]), leaf_probability)
+    if status == REJECTED:
+        return _rejected(reason, threshold)
 
     gradcam = None
     if return_gradcam and raw.get("gradcam_base64"):
@@ -103,12 +160,15 @@ def predict_plant_disease(file_bytes: bytes, return_gradcam: bool = True, top_k:
         for p in raw.get("top_predictions", [])
     ]
     return {
+        "status": status,
+        "reason": reason,
+        "message": MESSAGES[reason] if reason else None,
         "predicted_crop": raw["predicted_crop"],
         "predicted_disease": raw["predicted_disease"],
         "predicted_class": raw["predicted_class"],
         "confidence": round(float(raw["confidence"]), 4),
-        "uncertain": bool(raw["uncertain"]),
-        "uncertainty_threshold": float(raw.get("uncertainty_threshold", 0.65)),
+        "uncertain": status == UNCERTAIN,
+        "uncertainty_threshold": threshold,
         "calibrated": bool(raw.get("calibrated", False)),
         "top_predictions": top,
         "gradcam_base64": gradcam,

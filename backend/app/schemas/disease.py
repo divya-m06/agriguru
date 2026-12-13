@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -13,11 +13,15 @@ class DiseasePredictionItem(BaseModel):
 
 
 class DiseasePredictResponse(BaseModel):
-    predicted_crop: str
-    predicted_disease: str
-    predicted_class: str
-    confidence: float = Field(..., description="Calibrated (temperature-scaled) probability of the top class")
-    uncertain: bool = Field(..., description="True when confidence is below uncertainty_threshold; the result must not be presented as certain")
+    status: Literal["ok", "uncertain", "rejected"] = Field(
+        ..., description="rejected: the photo is unusable or does not look like a leaf, and there is no result")
+    reason: Optional[str] = Field(None, description="Why the status is not ok", examples=["not_leaf_like"])
+    message: Optional[str] = Field(None, description="The reason in plain words; null when status is ok")
+    predicted_crop: Optional[str] = Field(..., description="null when rejected, like the next three fields")
+    predicted_disease: Optional[str]
+    predicted_class: Optional[str]
+    confidence: Optional[float] = Field(..., description="Calibrated (temperature-scaled) probability of the top class")
+    uncertain: bool = Field(..., description="True when status is uncertain; the result must not be presented as certain")
     uncertainty_threshold: float
     calibrated: bool = Field(..., description="True when temperature scaling from metadata.json was applied")
     top_predictions: List[DiseasePredictionItem]

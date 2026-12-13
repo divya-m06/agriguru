@@ -18,7 +18,8 @@ router = APIRouter(prefix="/predict", tags=["Predictions"])
     responses={400: {"model": ErrorResponse}, 413: {"model": ErrorResponse},
                415: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
     summary="Detect leaf disease (with optional Grad-CAM)",
-    description="Multipart upload of one JPEG, PNG or WEBP leaf photo (field name 'file').",
+    description="Multipart upload of one JPEG, PNG or WEBP leaf photo (field name 'file'). "
+                "Photos that are unusable or do not look like a leaf return 200 with status 'rejected' and no result.",
 )
 def predict_disease(
     file: UploadFile = File(..., description="Leaf photo: JPEG, PNG or WEBP"),
@@ -31,6 +32,9 @@ def predict_disease(
         raise FileTooLargeException(max_mb=settings.MAX_UPLOAD_MB)
 
     result = predict_plant_disease(file_bytes=file_bytes, return_gradcam=gradcam, top_k=3)
+
+    if result["status"] == "rejected":  # nothing was predicted, so nothing goes into the history
+        return DiseasePredictResponse(**result)
 
     inputs = {
         "filename": (file.filename or "upload")[:120],

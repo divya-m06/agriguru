@@ -15,6 +15,7 @@ for p in (str(BACKEND_DIR), str(REPO_ROOT)):
 # Must be set before app.config is imported.
 _TMP_DIR = tempfile.mkdtemp(prefix="sfa-tests-")
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_TMP_DIR, 'test.db').as_posix()}"
+os.environ["LEAF_GATE"] = "off"  # the optional gate needs extra packages and weights
 
 from fastapi.testclient import TestClient  # noqa: E402
 

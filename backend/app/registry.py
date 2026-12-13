@@ -94,6 +94,8 @@ class ModelRegistry:
         # Keras models are not guaranteed to be safe for concurrent calls from
         # FastAPI's worker threads; scikit-learn predict() is read-only.
         self.disease_lock = threading.Lock()
+        self.leaf_gate: Any = None
+        self.leaf_gate_error: Optional[str] = None
 
     def load_all_models(self) -> None:
         for key, loader in (
@@ -163,8 +165,21 @@ class ModelRegistry:
             logger.warning("Yield variant A (no country) unavailable: %s", self.yield_variant_a_error)
         return predictor
 
-    @staticmethod
-    def _load_disease(path: Path) -> Any:
+    def _load_leaf_gate(self) -> None:
+        """Optional; if it cannot load, the built-in checks still run and /health says so."""
+        self.leaf_gate, self.leaf_gate_error = None, None
+        if settings.LEAF_GATE == "off":
+            return
+        try:
+            from ml.disease_detection.src.leaf_gate import ClipLeafGate
+
+            self.leaf_gate = ClipLeafGate(settings.resolve(settings.LEAF_GATE_DIR))
+        except Exception as exc:
+            self.leaf_gate_error = _safe_error(exc)
+            logger.warning("LEAF_GATE=%s unavailable, using the built-in checks only: %s",
+                           settings.LEAF_GATE, self.leaf_gate_error)
+
+    def _load_disease(self, path: Path) -> Any:
         if not (path / "disease_model.keras").exists():
             # Avoid importing TensorFlow (slow, memory heavy) when there is no model.
             raise FileNotFoundError(f"disease_model.keras not found in {path}")
@@ -175,6 +190,7 @@ class ModelRegistry:
             raise RuntimeError("TensorFlow is not installed, so the Keras model cannot be loaded.")
         # return_gradcam=True also compiles the Grad-CAM graph, so the first user does not wait for it.
         predictor.predict(np.zeros((224, 224, 3), dtype=np.uint8), top_k=3, return_gradcam=True)
+        self._load_leaf_gate()
         return predictor
 
     def get_model(self, key: str) -> Optional[ModelInfo]:
