@@ -1,0 +1,5 @@
+# Optional CLIP leaf gate for the disease endpoint (LEAF_GATE=clip). Not needed to run the app.
+#   .\.venv\Scripts\python.exe -m pip install -r requirements-optional.txt
+#   .\.venv\Scripts\python.exe scripts\download_leaf_gate.py
+onnxruntime==1.32.0
+tokenizers==0.23.3
